@@ -1,0 +1,35 @@
+services:
+  tgvideobot:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+      # Shared volume with Local Bot API Server (needed when BOT_API_LOCAL_MODE=true;
+      # must be mounted at the SAME path in both containers):
+      # - tgdata:/var/lib/telegram-bot-api
+    # depends_on: [telegram-bot-api]
+
+  # --- Optional: Local Bot API Server (uploads up to 2GB) ---
+  # Set in .env: BOT_API_BASE_URL=http://telegram-bot-api:8081, BOT_API_LOCAL_MODE=true
+  # and DOWNLOAD_DIR=/var/lib/telegram-bot-api/downloads (shared path)
+  # telegram-bot-api:
+  #   image: aiogram/telegram-bot-api:latest
+  #   environment:
+  #     TELEGRAM_API_ID: ${TELEGRAM_API_ID}
+  #     TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
+  #     TELEGRAM_LOCAL: "1"
+  #   volumes:
+  #     - tgdata:/var/lib/telegram-bot-api
+  #   restart: unless-stopped
+
+  # --- Future (plan 3): standalone Douyin parsing API sidecar ---
+  # Set in .env: DOUYIN_BACKEND=api, DOUYIN_API_URL=http://douyin-api:8000
+  # douyin-api:
+  #   image: your/douyin-api:latest
+  #   volumes:
+  #     - ./data:/app/data
+  #   restart: unless-stopped
+
+# volumes:
+#   tgdata:

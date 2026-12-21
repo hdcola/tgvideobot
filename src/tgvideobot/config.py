@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Literal, Optional
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    BOT_TOKEN: str = ""
+    BOT_API_BASE_URL: Optional[str] = None
+    BOT_API_LOCAL_MODE: bool = False
+    ALLOWED_USER_IDS: Annotated[list[int], NoDecode] = []
+    DOWNLOAD_DIR: Path = Path("./data/downloads")
+    DOWNLOAD_CONCURRENCY: int = 2
+    UPLOAD_CONCURRENCY: int = 2
+    MAX_QUEUE_SIZE: int = 100
+    CLEANUP_AFTER_UPLOAD: bool = True
+    YTDLP_COOKIES_FILE: Optional[str] = None
+    DOUYIN_BACKEND: Literal["local", "api"] = "local"
+    DOUYIN_API_URL: Optional[str] = None
+
+    @field_validator("ALLOWED_USER_IDS", mode="before")
+    @classmethod
+    def _parse_ids(cls, v):
+        if v is None or v == "":
+            return []
+        if isinstance(v, int):
+            return [v]
+        if isinstance(v, str):
+            s = v.strip()
+            if s.startswith("["):
+                import json
+
+                return json.loads(s)
+            return [int(x) for x in s.replace(";", ",").split(",") if x.strip()]
+        return v
+
+    @field_validator("BOT_API_BASE_URL", "YTDLP_COOKIES_FILE", "DOUYIN_API_URL", mode="before")
+    @classmethod
+    def _empty_to_none(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
+    def is_allowed(self, user_id: int | None) -> bool:
+        return not self.ALLOWED_USER_IDS or (user_id in self.ALLOWED_USER_IDS)

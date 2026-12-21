@@ -1,0 +1,25 @@
+from __future__ import annotations
+
+from ..config import Settings
+from .base import Downloader, DownloaderRegistry
+from .douyin import DouyinApiDownloader, DouyinLocalDownloader
+from .ytdlp import YtDlpDownloader
+
+__all__ = [
+    "Downloader",
+    "DownloaderRegistry",
+    "DouyinApiDownloader",
+    "DouyinLocalDownloader",
+    "YtDlpDownloader",
+    "build_registry",
+]
+
+
+def build_registry(s: Settings) -> DownloaderRegistry:
+    """Order = priority. Douyin-specific adapters first, generic yt-dlp last as fallback."""
+    reg = DownloaderRegistry()
+    if s.DOUYIN_BACKEND == "api" and s.DOUYIN_API_URL:
+        reg.register(DouyinApiDownloader(s.DOUYIN_API_URL))
+    reg.register(DouyinLocalDownloader(s.YTDLP_COOKIES_FILE))
+    reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE))
+    return reg
