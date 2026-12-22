@@ -27,6 +27,8 @@ SUPPORTED_DOMAINS: tuple[str, ...] = (
     "x.com", "twitter.com", "t.co", "mobile.twitter.com",
     # Xiaohongshu / RedNote
     "xhslink.com", "xiaohongshu.com", "rednote.com",
+    # Facebook
+    "facebook.com", "fb.watch",
 )
 
 

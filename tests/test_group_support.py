@@ -22,6 +22,7 @@ def mk(monkeypatch, **env):
     "https://www.youtube.com/watch?v=1", "https://m.youtube.com/x", "https://youtu.be/a",
     "https://v.douyin.com/abc/", "https://x.com/a/status/1", "https://t.co/xyz",
     "http://xhslink.com/a", "https://www.xiaohongshu.com/explore/1", "https://www.rednote.com/a",
+    "https://www.facebook.com/share/v/abc/", "https://fb.watch/abc/", "https://m.facebook.com/watch/?v=1",
 ])
 def test_supported(url):
     assert is_supported_url(url)
@@ -29,7 +30,7 @@ def test_supported(url):
 
 @pytest.mark.parametrize("url", [
     "https://notyoutube.com/x", "https://youtube.com.evil.io/x", "https://example.com",
-    "https://fakex.com/a", "not a url",
+    "https://fakex.com/a", "not a url", "https://notfacebook.com/a", "https://facebook.com.evil.io/a",
 ])
 def test_unsupported(url):
     assert not is_supported_url(url)
