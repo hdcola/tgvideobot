@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable, Optional, Union
+from typing import Awaitable, Callable, Literal, Optional, Union
 
 ProgressCallback = Callable[[dict], Union[None, Awaitable[None]]]
 
@@ -44,6 +44,7 @@ class MediaItem:
     height: Optional[int] = None
     duration: Optional[float] = None
     thumbnail: Optional[Path] = None
+    kind: Literal["video", "photo"] = "video"
 
 
 @dataclass
@@ -51,6 +52,10 @@ class MediaResult:
     items: list[MediaItem] = field(default_factory=list)
     title: Optional[str] = None
     source: str = ""  # name of the downloader adapter that produced it
+    text: Optional[str] = None  # post body (e.g. tweet text), sent as a rich message
+    author: Optional[str] = None  # display name of the author
+    author_url: Optional[str] = None
+    source_url: Optional[str] = None  # canonical link of the original post
 
     @property
     def paths(self) -> list[Path]:

@@ -1,0 +1,182 @@
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+
+from tgvideobot.bot import build_text_html, make_uploader
+from tgvideobot.config import Settings
+from tgvideobot.downloaders import FxTwitterDownloader, YtDlpDownloader, build_registry
+from tgvideobot.downloaders.fxtwitter import parse_status_url
+from tgvideobot.models import DownloadError, FileTooLargeError, MediaItem, MediaResult
+from tgvideobot.pipeline import Job
+
+URL = "https://x.com/paluyyds/status/2135210453387362517?a=x&s=19"
+AUTHOR = {"name": "王帕鲁", "screen_name": "paluyyds", "url": "https://x.com/paluyyds"}
+
+
+def tweet(media, text="hello <world>"):
+    return {"code": 200, "tweet": {"url": "https://x.com/paluyyds/status/2135210453387362517",
+                                   "text": text, "author": AUTHOR, "media": media}}
+
+
+def photos(n):
+    return {"photos": [{"type": "photo", "url": f"https://pbs.twimg.com/media/{i}.jpg?name=orig",
+                        "width": 10, "height": 20} for i in range(n)]}
+
+
+def handler_for(payload, body=b"bytes", status=200, calls=None):
+    def h(req: httpx.Request):
+        if calls is not None:
+            calls.append(str(req.url))
+        if req.url.host == "api.fxtwitter.com":
+            assert req.url.path == "/paluyyds/status/2135210453387362517"
+            return httpx.Response(status, json=payload)
+        return httpx.Response(200, content=body)
+    return h
+
+
+async def run(handler, tmp_path, **kw):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        return await FxTwitterDownloader(client=c).download(URL, tmp_path, **kw)
+
+
+def test_can_handle():
+    d = FxTwitterDownloader()
+    for u in ["https://x.com/a/status/1", "https://twitter.com/a/status/1",
+              "https://mobile.twitter.com/a/status/1", "https://x.com/i/status/1"]:
+        assert d.can_handle(u)
+    assert not d.can_handle("https://x.com/a")
+    assert not d.can_handle("https://youtube.com/a/status/1")
+    assert parse_status_url("https://x.com/i/status/9") == ("i", "9")
+
+
+async def test_video(tmp_path):
+    p = tweet({"videos": [{"url": "https://video.twimg.com/v.mp4", "width": 1, "height": 2, "duration": 3.5}]})
+    r = await run(handler_for(p, body=b"vid"), tmp_path)
+    assert r.source == "fxtwitter" and len(r.items) == 1
+    it = r.items[0]
+    assert it.kind == "video" and it.path.read_bytes() == b"vid" and it.duration == 3.5
+
+
+async def test_six_photos(tmp_path):
+    r = await run(handler_for(tweet(photos(6))), tmp_path)
+    assert [i.kind for i in r.items] == ["photo"] * 6
+    assert [i.path.name for i in r.items][0].endswith("_01.jpg")
+    assert all(i.path.exists() for i in r.items)
+    assert r.text == "hello <world>" and "王帕鲁" in r.author
+    assert r.source_url.endswith("/status/2135210453387362517")
+
+
+async def test_text_only(tmp_path):
+    r = await run(handler_for(tweet({})), tmp_path)
+    assert r.items == [] and r.text
+
+
+async def test_nothing_raises(tmp_path):
+    with pytest.raises(DownloadError):
+        await run(handler_for(tweet({}, text="")), tmp_path)
+
+
+async def test_http_error(tmp_path):
+    with pytest.raises(DownloadError):
+        await run(handler_for({}, status=404), tmp_path)
+
+
+async def test_too_large_estimate_and_actual(tmp_path):
+    p = tweet(photos(1))
+    def h(req):
+        if req.url.host == "api.fxtwitter.com":
+            return httpx.Response(200, json=p)
+        return httpx.Response(200, content=b"x" * 100)
+    with pytest.raises(FileTooLargeError):
+        await run(h, tmp_path, max_file_bytes=10)
+    assert not list(tmp_path.glob("*.jpg"))
+
+
+async def test_registry_order_and_fallback():
+    reg = build_registry(Settings(BOT_TOKEN="t"))
+    names = [type(d) for d in reg.candidates(URL)]
+    assert names.index(YtDlpDownloader) < names.index(FxTwitterDownloader)
+    assert FxTwitterDownloader not in [type(d) for d in reg.candidates("https://youtube.com/watch?v=1")]
+
+
+# ---- bot side ----
+def mkbot():
+    bot = MagicMock()
+    for n in ("send_video", "send_photo", "send_media_group", "send_rich_message", "send_message"):
+        setattr(bot, n, AsyncMock())
+    return bot
+
+
+def res(tmp_path, n, text="body"):
+    items = []
+    for i in range(n):
+        f = tmp_path / f"{i}.jpg"
+        f.write_bytes(b"x")
+        items.append(MediaItem(path=f, kind="photo"))
+    return MediaResult(items=items, text=text, author="A", author_url="https://x.com/a",
+                       source_url="https://x.com/a/status/1")
+
+
+def job():
+    return Job(url="u", chat_id=5, reply_to=7, message_thread_id=3)
+
+
+async def test_single_photo(tmp_path):
+    bot = mkbot()
+    await make_uploader(bot)(job(), res(tmp_path, 1))
+    bot.send_photo.assert_awaited_once()
+    kw = bot.send_photo.call_args.kwargs
+    assert kw["reply_to_message_id"] == 7 and kw["message_thread_id"] == 3
+    bot.send_media_group.assert_not_called()
+
+
+async def test_album_batches_of_ten(tmp_path):
+    bot = mkbot()
+    await make_uploader(bot)(job(), res(tmp_path, 23))
+    sizes = [len(c.kwargs["media"]) for c in bot.send_media_group.call_args_list]
+    assert sizes == [10, 10, 3]
+    assert all(c.kwargs["message_thread_id"] == 3 and c.kwargs["reply_to_message_id"] == 7
+               for c in bot.send_media_group.call_args_list)
+    bot.send_photo.assert_not_called()
+
+
+async def test_remainder_of_one_uses_send_photo(tmp_path):
+    bot = mkbot()
+    await make_uploader(bot)(job(), res(tmp_path, 11))
+    assert bot.send_media_group.await_count == 1 and bot.send_photo.await_count == 1
+
+
+async def test_rich_message_text(tmp_path):
+    bot = mkbot()
+    await make_uploader(bot)(job(), res(tmp_path, 2, text="a<b"))
+    kw = bot.send_rich_message.call_args.kwargs
+    h = kw["rich_message"].html
+    assert "<blockquote expandable>a&lt;b</blockquote>" in h and "https://x.com/a/status/1" in h
+    assert kw["reply_parameters"].message_id == 7 and kw["message_thread_id"] == 3
+    bot.send_message.assert_not_called()
+
+
+async def test_rich_fallback_to_html(tmp_path):
+    bot = mkbot()
+    bot.send_rich_message.side_effect = RuntimeError("method not found")
+    await make_uploader(bot)(job(), res(tmp_path, 0))
+    kw = bot.send_message.call_args.kwargs
+    assert kw["parse_mode"] == "HTML" and "<blockquote expandable>" in kw["text"]
+    assert kw["message_thread_id"] == 3
+
+
+async def test_video_without_text_keeps_caption(tmp_path):
+    bot = mkbot()
+    f = tmp_path / "v.mp4"
+    f.write_bytes(b"x")
+    r = MediaResult(items=[MediaItem(path=f)], title="T")
+    await make_uploader(bot)(job(), r)
+    assert bot.send_video.call_args.kwargs["caption"] == "T"
+    bot.send_rich_message.assert_not_called()
+
+
+def test_long_text_truncated():
+    r = MediaResult(text="x" * 10000, author="A", source_url="https://x.com/a/status/1")
+    assert len(build_text_html(r)) <= 4096

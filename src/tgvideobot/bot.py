@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import logging
 from typing import Optional
 
@@ -8,7 +9,13 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.filters import Command, CommandObject
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import FSInputFile, Message
+from aiogram.types import (
+    FSInputFile,
+    InputMediaPhoto,
+    InputRichMessage,
+    Message,
+    ReplyParameters,
+)
 
 from .config import Settings
 from .models import MediaResult
@@ -182,13 +189,80 @@ def build_router(s: Settings, pipeline_getter) -> Router:
     return router
 
 
+ALBUM_SIZE = 10
+TEXT_LIMIT = 4096
+
+
+def build_text_html(result: MediaResult, *, expandable: bool = True, limit: int = TEXT_LIMIT) -> str:
+    """Author link + quoted body + source link, as Telegram-compatible HTML."""
+    head = ""
+    if result.author:
+        a = html.escape(result.author)
+        head = f'<b><a href="{html.escape(result.author_url, quote=True)}">{a}</a></b>\n' if result.author_url else f"<b>{a}</b>\n"
+    foot = f'\n<a href="{html.escape(result.source_url, quote=True)}">🔗 原帖</a>' if result.source_url else ""
+    body = (result.text or "").strip()
+    room = max(limit - len(head) - len(foot) - 60, 100)
+    if len(body) > room:
+        body = body[: room - 1] + "…"
+    tag = "blockquote expandable" if expandable else "blockquote"
+    quote = f"<{tag}>{html.escape(body)}</blockquote>" if body else ""
+    return f"{head}{quote}{foot}"
+
+
+async def send_post_text(bot: Bot, job: Job, result: MediaResult) -> None:
+    """Send the post body as a RichMessage (Bot API sendRichMessage); fall back to a
+    plain HTML message with an expandable blockquote if the server rejects it."""
+    if not result.text:
+        return
+    body = build_text_html(result)
+    try:
+        await bot.send_rich_message(
+            chat_id=job.chat_id,
+            rich_message=InputRichMessage(html=body),
+            reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+            **_thread_kwargs(job.message_thread_id),
+        )
+        return
+    except Exception as e:  # unsupported by this Bot API server / malformed rich html
+        log.warning("send_rich_message failed (job %s), falling back to HTML: %s", job.id, e)
+    await bot.send_message(
+        chat_id=job.chat_id,
+        text=body,
+        parse_mode="HTML",
+        reply_to_message_id=job.reply_to,
+        disable_web_page_preview=True,
+        **_thread_kwargs(job.message_thread_id),
+    )
+
+
+async def send_photos(bot: Bot, job: Job, items) -> None:
+    for i in range(0, len(items), ALBUM_SIZE):
+        chunk = items[i : i + ALBUM_SIZE]
+        if len(chunk) == 1:
+            await bot.send_photo(
+                chat_id=job.chat_id,
+                photo=FSInputFile(chunk[0].path),
+                reply_to_message_id=job.reply_to,
+                **_thread_kwargs(job.message_thread_id),
+            )
+        else:
+            await bot.send_media_group(
+                chat_id=job.chat_id,
+                media=[InputMediaPhoto(media=FSInputFile(it.path)) for it in chunk],
+                reply_to_message_id=job.reply_to,
+                **_thread_kwargs(job.message_thread_id),
+            )
+
+
 def make_uploader(bot: Bot):
     async def upload(job: Job, result: MediaResult) -> None:
-        for item in result.items:
+        videos = [i for i in result.items if i.kind != "photo"]
+        photos = [i for i in result.items if i.kind == "photo"]
+        for item in videos:
             await bot.send_video(
                 chat_id=job.chat_id,
                 video=FSInputFile(item.path),
-                caption=(result.title or "")[:1024] or None,
+                caption=None if result.text else ((result.title or "")[:1024] or None),
                 duration=int(item.duration) if item.duration else None,
                 width=item.width,
                 height=item.height,
@@ -197,6 +271,9 @@ def make_uploader(bot: Bot):
                 supports_streaming=True,
                 **_thread_kwargs(job.message_thread_id),
             )
+        if photos:
+            await send_photos(bot, job, photos)
+        await send_post_text(bot, job, result)
 
     return upload
 
