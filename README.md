@@ -26,6 +26,12 @@ python -m tgvideobot.main
 ```
 `ffmpeg` is required by yt-dlp to merge streams (included in the Dockerfile).
 
+## Group authorization commands
+
+- `/id` – always available; replies with the chat id, your user id (and topic `message_thread_id`).
+- `/allow` / `/disallow` – admins only (`ADMIN_USER_IDS`, falling back to `ALLOWED_USER_IDS`). Run inside a group to authorize/revoke it, or remotely in a private chat: `/allow -1001234567890`. Groups listed in `.env` `ALLOWED_CHAT_IDS` can only be removed by editing `.env` and restarting.
+- Access: when `ALLOWED_USER_IDS`, `ALLOWED_CHAT_IDS` and the dynamic list are all empty everyone is allowed; otherwise user id OR chat id (static or dynamic) must match.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -35,6 +41,8 @@ python -m tgvideobot.main
 | `BOT_API_LOCAL_MODE` | `false` | Enable `--local` file-path mode of the Local Bot API Server |
 | `ALLOWED_USER_IDS` | empty (everyone) | Comma-separated or JSON list of user ids |
 | `ALLOWED_CHAT_IDS` | empty | Chat/group ids (may be negative); allowed if user OR chat matches |
+| `ADMIN_USER_IDS` | empty | Users allowed to run `/allow` / `/disallow`; falls back to `ALLOWED_USER_IDS`, both empty = commands disabled |
+| `ALLOWED_CHATS_FILE` | `data/allowed_chats.json` | JSON file of groups authorized at runtime via `/allow` (merged with `ALLOWED_CHAT_IDS`) |
 | `EXTRA_SUPPORTED_DOMAINS` | empty | Extra domains to auto-download besides built-ins |
 | `DOWNLOAD_DIR` | `./data/downloads` | Per-job subdirectories are created here |
 | `DOWNLOAD_CONCURRENCY` | `2` | Download workers |

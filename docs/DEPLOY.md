@@ -14,6 +14,8 @@
 | `BOT_API_BASE_URL` | URL | 空（官方 API） | 否 | Local Bot API Server 地址，如 `http://telegram-bot-api:8081` |
 | `BOT_API_LOCAL_MODE` | bool | `false` | 否 | 使用 Local Bot API 的 `--local` 文件路径模式（上传不再走 HTTP 流，走共享卷路径） |
 | `ALLOWED_USER_IDS` | 逗号分隔或 JSON 列表 | 空 | 否 | 用户白名单；留空 = 所有人可用 |
+| `ADMIN_USER_IDS` | 逗号分隔或 JSON 列表 | 空 | 否 | 可使用 `/allow`、`/disallow` 的管理员；留空则回退为 `ALLOWED_USER_IDS`，两者都空则这两个命令被禁用 |
+| `ALLOWED_CHATS_FILE` | 路径 | `data/allowed_chats.json` | 否 | 通过 `/allow` 动态授权的群 ID（JSON），与 `ALLOWED_CHAT_IDS` 合并生效；容器部署请放在持久化卷内 |
 | `ALLOWED_CHAT_IDS` | 逗号分隔或 JSON 列表 | 空 | 否 | 群/会话白名单，支持负数群 ID（如 `-1001234567890`）。与 `ALLOWED_USER_IDS` 均为空 = 全部放行；任一非空 = 用户 **或** 群命中即放行，否则静默忽略 |
 | `EXTRA_SUPPORTED_DOMAINS` | 逗号分隔或 JSON 列表 | 空 | 否 | 在内置平台域名（YouTube / 抖音 / X(Twitter) / 小红书）之外额外自动下载的域名，按后缀边界匹配子域名 |
 
@@ -67,7 +69,7 @@ Bot 只对**受支持平台域名**的链接自动入队，其它消息（含不
 
 1. 在 @BotFather 执行 `/setprivacy` → 选择你的 Bot → **Disable**（关闭 Group Privacy），否则 Bot 在群里收不到普通消息。
 2. 修改 Privacy 后，需要**把 Bot 移出群再重新加入**才会生效。
-3. 把 Bot 拉进群；（可选）在 `.env` 设置 `ALLOWED_CHAT_IDS=-100xxxxxxxxxx` 限制只在该群响应（群 ID 可通过 @RawDataBot 等获取）。
+3. 把 Bot 拉进群，发送 `/id` 可获取群 ID（始终可用）；管理员在群内发 `/allow` 即可授权该群，`/disallow` 取消；也可在私聊远程操作：`/allow -1001234567890`。`.env` 中 `ALLOWED_CHAT_IDS` 的静态群无法用 `/disallow` 移除，需改 `.env` 并重启。三个名单（`ALLOWED_USER_IDS`、`ALLOWED_CHAT_IDS`、动态名单）全空 = 公开模式。另外，（可选）在 `.env` 设置 `ALLOWED_CHAT_IDS=-100xxxxxxxxxx` 限制只在该群响应（群 ID 可通过 @RawDataBot 等获取）。
 4. 重启 Bot；在群里发一条受支持的链接测试。
 
 ## 2. 部署方式一：轻量单机（默认，推荐起步）

@@ -6,7 +6,7 @@ from typing import Optional
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, Message
 
@@ -88,6 +88,66 @@ def build_router(s: Settings, pipeline_getter) -> Router:
     def denied_reply(m: Message) -> bool:
         # Only talk back in private chats; stay silent in groups.
         return m.chat.type == "private"
+
+    @router.message(Command("id"))
+    async def show_id(m: Message):
+        if m.from_user and m.from_user.is_bot:
+            return
+        lines = [f"chat_id: {m.chat.id}", f"user_id: {m.from_user.id if m.from_user else 'unknown'}"]
+        thread_id = getattr(m, "message_thread_id", None)
+        if thread_id is not None:
+            lines.append(f"message_thread_id: {thread_id}")
+        await m.answer("\n".join(lines), **_thread_kwargs(thread_id))
+
+    async def _toggle(m: Message, command: CommandObject, add: bool):
+        if m.from_user and m.from_user.is_bot:
+            return
+        private = m.chat.type == "private"
+        admins = s.effective_admin_user_ids
+        thread_id = getattr(m, "message_thread_id", None)
+
+        async def say(text: str):
+            await m.answer(text, **_thread_kwargs(thread_id))
+
+        if not admins:
+            if private:
+                await say("未配置 ADMIN_USER_IDS（或 ALLOWED_USER_IDS），已禁用群授权命令")
+            return
+        if not m.from_user or m.from_user.id not in admins:
+            if private:
+                await say("⛔ 无权限")
+            return
+        arg = (command.args or "").strip()
+        if arg:
+            try:
+                target = int(arg.split()[0])
+            except ValueError:
+                await say("用法：/allow [chat_id] 或 /disallow [chat_id]")
+                return
+        else:
+            target = m.chat.id
+        if add:
+            if target in s.ALLOWED_CHAT_IDS:
+                await say(f"✅ {target} 已在 ALLOWED_CHAT_IDS 中")
+            elif s.chat_store.add(target):
+                await say(f"✅ 已授权 {target}")
+            else:
+                await say(f"✅ {target} 已授权")
+        else:
+            if target in s.ALLOWED_CHAT_IDS:
+                await say("该群来自环境变量 ALLOWED_CHAT_IDS，需修改 .env 并重启移除")
+            elif s.chat_store.remove(target):
+                await say(f"🗑️ 已取消授权 {target}")
+            else:
+                await say(f"{target} 不在动态授权列表中")
+
+    @router.message(Command("allow"))
+    async def allow(m: Message, command: CommandObject):
+        await _toggle(m, command, True)
+
+    @router.message(Command("disallow"))
+    async def disallow(m: Message, command: CommandObject):
+        await _toggle(m, command, False)
 
     @router.message(Command("start"))
     async def start(m: Message):

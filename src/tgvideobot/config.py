@@ -3,7 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 
-from pydantic import field_validator
+from pydantic import PrivateAttr, field_validator
+from .chat_store import ChatStore
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -18,6 +19,10 @@ class Settings(BaseSettings):
     ALLOWED_USER_IDS: Annotated[list[int], NoDecode] = []
     # Chat (group) whitelist; negative ids like -1001234567890 are supported
     ALLOWED_CHAT_IDS: Annotated[list[int], NoDecode] = []
+    # Admins allowed to use /allow and /disallow; empty = fall back to ALLOWED_USER_IDS
+    ADMIN_USER_IDS: Annotated[list[int], NoDecode] = []
+    # JSON file with dynamically authorized chat ids (managed by /allow, /disallow)
+    ALLOWED_CHATS_FILE: Path = Path("data/allowed_chats.json")
     # Extra domains (besides the built-in list) that are auto-downloaded
     EXTRA_SUPPORTED_DOMAINS: Annotated[list[str], NoDecode] = []
     DOWNLOAD_DIR: Path = Path("./data/downloads")
@@ -33,7 +38,7 @@ class Settings(BaseSettings):
     DOUYIN_API_URL: Optional[str] = None
     DOUYIN_API_KEY: Optional[str] = None
 
-    @field_validator("ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS", mode="before")
+    @field_validator("ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS", "ADMIN_USER_IDS", mode="before")
     @classmethod
     def _parse_ids(cls, v):
         if v is None or v == "":
@@ -78,10 +83,23 @@ class Settings(BaseSettings):
     def effective_max_upload_bytes(self) -> int:
         return int(self.effective_max_upload_mb * 1024 * 1024)
 
+    _chat_store: Optional[ChatStore] = PrivateAttr(default=None)
+
+    @property
+    def chat_store(self) -> ChatStore:
+        if self._chat_store is None:
+            self._chat_store = ChatStore(self.ALLOWED_CHATS_FILE)
+        return self._chat_store
+
+    @property
+    def effective_admin_user_ids(self) -> list[int]:
+        return list(self.ADMIN_USER_IDS) if self.ADMIN_USER_IDS else list(self.ALLOWED_USER_IDS)
+
+    def is_allowed_chat(self, chat_id: int | None) -> bool:
+        return chat_id is not None and (chat_id in self.ALLOWED_CHAT_IDS or chat_id in self.chat_store)
+
     def is_allowed(self, user_id: int | None, chat_id: int | None = None) -> bool:
-        """Both whitelists empty -> allow all; otherwise user OR chat must match."""
-        if not self.ALLOWED_USER_IDS and not self.ALLOWED_CHAT_IDS:
+        """All of user/static chat/dynamic chat whitelists empty -> allow all; otherwise user OR chat must match."""
+        if not self.ALLOWED_USER_IDS and not self.ALLOWED_CHAT_IDS and len(self.chat_store) == 0:
             return True
-        return (user_id is not None and user_id in self.ALLOWED_USER_IDS) or (
-            chat_id is not None and chat_id in self.ALLOWED_CHAT_IDS
-        )
+        return (user_id is not None and user_id in self.ALLOWED_USER_IDS) or self.is_allowed_chat(chat_id)
