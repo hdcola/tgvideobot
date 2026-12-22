@@ -51,9 +51,10 @@ class MediaItem:
 class ContentBlock:
     """One ordered piece of an article body (text paragraph, heading, or inline photo)."""
 
-    kind: Literal["paragraph", "heading", "photo"]
+    kind: Literal["paragraph", "heading", "photo", "table", "divider"]
     text: Optional[str] = None
     photo_index: Optional[int] = None  # index into MediaResult.items for kind == "photo"
+    rows: Optional[list[list[str]]] = None  # kind == "table": first row is the header
 
 
 @dataclass

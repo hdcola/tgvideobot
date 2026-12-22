@@ -28,6 +28,57 @@ MAX_ARTICLE_PHOTOS = 10
 MAX_ARTICLE_TEXT_CHARS = 3500
 TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
 DIVIDER_TEXT = "———"
+_TABLE_SEP_CELL = re.compile(r"^:?-{1,}:?$")
+
+
+def _split_row(line: str) -> list[str]:
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|") and not line.endswith("\\|"):
+        line = line[:-1]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)]
+
+
+def _is_sep_row(line: str) -> bool:
+    if "-" not in line:
+        return False
+    cells = _split_row(line)
+    return bool(cells) and all(_TABLE_SEP_CELL.match(c) for c in cells)
+
+
+def parse_markdown_segments(md: str) -> list[tuple[str, object]]:
+    """Split markdown into [("text", str) | ("table", rows)]. A table needs a header row
+    followed by a separator row (| --- | :---: |); rows are padded to equal width."""
+    lines = md.splitlines()
+    out: list[tuple[str, object]] = []
+    buf: list[str] = []
+
+    def flush():
+        t = "\n".join(buf).strip()
+        buf.clear()
+        if t:
+            out.append(("text", t))
+
+    i = 0
+    while i < len(lines):
+        if "|" in lines[i] and i + 1 < len(lines) and "|" in lines[i + 1] and _is_sep_row(lines[i + 1]) \
+                and not _is_sep_row(lines[i]):
+            rows = [_split_row(lines[i])]
+            i += 2
+            while i < len(lines) and lines[i].strip() and "|" in lines[i]:
+                if not _is_sep_row(lines[i]):
+                    rows.append(_split_row(lines[i]))
+                i += 1
+            width = max(len(r) for r in rows)
+            rows = [r + [""] * (width - len(r)) for r in rows]
+            flush()
+            out.append(("table", rows))
+            continue
+        buf.append(lines[i])
+        i += 1
+    flush()
+    return out
 
 
 def parse_status_url(url: str) -> Optional[tuple[str, str]]:
@@ -237,15 +288,25 @@ class FxTwitterDownloader:
                                     blocks.append(b)
                         continue
                     if et == "MARKDOWN":
-                        val = (data.get("markdown") or "").strip()
+                        segs = parse_markdown_segments((data.get("markdown") or "").strip())
                     elif et == "DIVIDER":
-                        val = DIVIDER_TEXT
+                        segs = [("divider", None)]
                     else:
                         continue
-                    if val:
-                        truncated, used = self._add_text(blocks, texts, "paragraph", val, used, budget)
+                    for skind, sval in segs:
+                        if skind == "text":
+                            truncated, used = self._add_text(blocks, texts, "paragraph", sval, used, budget)
+                        elif skind == "table":
+                            plain = "\n".join(" | ".join(r) for r in sval)
+                            truncated, used = self._add_special(
+                                blocks, texts, ContentBlock(kind="table", rows=sval), plain, used, budget)
+                        else:
+                            truncated, used = self._add_special(
+                                blocks, texts, ContentBlock(kind="divider"), DIVIDER_TEXT, used, budget)
                         if truncated:
                             break
+                    if truncated:
+                        break
                 if truncated:
                     break
                 continue
@@ -271,6 +332,15 @@ class FxTwitterDownloader:
         if not blocks and not result.text:
             raise DownloadError("x article has no content")
         return result
+
+    @staticmethod
+    def _add_special(blocks, texts, block, plain, used, budget) -> tuple[bool, int]:
+        cost = len(plain) + 1
+        if used + cost > budget:
+            return True, used
+        blocks.append(block)
+        texts.append(plain)
+        return False, used + cost
 
     @staticmethod
     def _add_text(blocks, texts, kind, val, used, budget) -> tuple[bool, int]:

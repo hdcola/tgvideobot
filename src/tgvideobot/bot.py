@@ -15,9 +15,12 @@ from aiogram.types import (
     InputRichBlockBlockQuotation,
     InputRichBlockCollage,
     InputRichBlockExpandableBlockQuotation,
+    InputRichBlockDivider,
     InputRichBlockParagraph,
     InputRichBlockPhoto,
     InputRichBlockSectionHeading,
+    InputRichBlockTable,
+    RichBlockTableCell,
     InputRichMessage,
     Message,
     ReplyParameters,
@@ -327,6 +330,28 @@ def build_ordered_rich_message(result: MediaResult, *, collapse: bool = True) ->
                 continue
             content.append(
                 InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(result.items[b.photo_index].path)))
+            )
+        elif b.kind == "divider":
+            content.append(InputRichBlockDivider())
+        elif b.kind == "table":
+            if not b.rows:
+                continue
+            text_len += sum(len(c) for r in b.rows for c in r)
+            content.append(
+                InputRichBlockTable(
+                    cells=[
+                        [
+                            RichBlockTableCell(
+                                align="left", valign="middle", text=c or None, is_header=(ri == 0)
+                            )
+                            for c in row
+                        ]
+                        for ri, row in enumerate(b.rows)
+                    ],
+                    is_bordered=True,
+                    is_striped=True,
+                    is_compact=True,
+                )
             )
         elif b.text:
             text_len += len(b.text)

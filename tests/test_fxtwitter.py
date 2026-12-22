@@ -307,7 +307,7 @@ async def test_article_blocks(tmp_path, as_dict):
         ("heading", "H1"), ("paragraph", "para"), ("paragraph", "quote"), ("paragraph", "x = 1"),
         ("paragraph", "• bullet"), ("paragraph", "1. one"), ("paragraph", "2. two"),
         ("paragraph", "mid"), ("paragraph", "1. again"),
-        ("paragraph", "| a | b |"), ("paragraph", "———"), ("heading", "H2"),
+        ("paragraph", "| a | b |"), ("divider", None), ("heading", "H2"),
     ]
     kinds = [b.kind for b in r.blocks]
     assert kinds.index("photo") == 9  # right after "1. again"
@@ -350,3 +350,44 @@ async def test_article_ordered_message_and_normal_tweet_unchanged(tmp_path):
     assert any(isinstance(b, InputRichBlockDetails) for b in msg.blocks)
     plain = await run(handler_for(tweet(photos(2))), tmp_path)
     assert plain.blocks == [] and len(plain.items) == 2
+
+
+# ---- tables / dividers ----
+
+def test_parse_markdown_segments():
+    from tgvideobot.downloaders.fxtwitter import parse_markdown_segments as p
+    md = "| 核心指标 | 2027 年基准判断 |\n| :---: | --- |\n| A | 1 |\n| B |"
+    assert p(md) == [("table", [["核心指标", "2027 年基准判断"], ["A", "1"], ["B", ""]])]
+    assert p("a | b\n--- | ---\nx | y") == [("table", [["a", "b"], ["x", "y"]])]
+    assert p("前文\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n后文") == [
+        ("text", "前文"), ("table", [["a", "b"], ["1", "2"]]), ("text", "后文")]
+    assert p("**bold** text\n- item") == [("text", "**bold** text\n- item")]
+    assert p("| a | b |") == [("text", "| a | b |")]
+
+
+async def test_article_table_and_divider_blocks(tmp_path):
+    from tgvideobot.bot import build_ordered_rich_message
+    from aiogram.types import InputRichBlockDivider, InputRichBlockTable
+    md = "前文\n| h1 | h2 |\n| :---: | --- |\n| a | b |\n后文"
+    em = [{"key": "0", "value": {"type": "MARKDOWN", "data": {"markdown": md}}},
+          {"key": "1", "value": {"type": "DIVIDER", "data": {}}},
+          {"key": "2", "value": {"type": "MARKDOWN", "data": {"markdown": "plain **md**"}}}]
+    r = await run(handler_for(_article_payload([_blk("atomic", " ", [0]), _blk("atomic", " ", [1]),
+                                                _blk("atomic", " ", [2])], em)), tmp_path)
+    assert [b.kind for b in r.blocks] == ["paragraph", "table", "paragraph", "divider", "paragraph"]
+    assert r.blocks[1].rows == [["h1", "h2"], ["a", "b"]]
+    assert "h1 | h2" in r.text and "———" in r.text
+    msg = build_ordered_rich_message(r, collapse=False)
+    tbl = next(b for b in msg.blocks if isinstance(b, InputRichBlockTable))
+    assert any(isinstance(b, InputRichBlockDivider) for b in msg.blocks)
+    d = tbl.model_dump(exclude_none=True)
+    assert d["type"] == "table" and d["is_bordered"] and d["is_striped"] and d["is_compact"]
+    assert [[c["is_header"] for c in row] for row in d["cells"]] == [[True, True], [False, False]]
+    assert d["cells"][1][0]["text"] == "a" and d["cells"][0][0]["align"] == "left"
+
+
+async def test_article_table_truncation(tmp_path):
+    big = "| a | b |\n| - | - |\n" + "\n".join(f"| {'x'*50} | {i} |" for i in range(200))
+    em = [{"key": "0", "value": {"type": "MARKDOWN", "data": {"markdown": big}}}]
+    r = await run(handler_for(_article_payload([_blk("unstyled", "p"), _blk("atomic", " ", [0])], em)), tmp_path)
+    assert [b.kind for b in r.blocks] == ["paragraph", "paragraph"]  # table dropped + notice
