@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     YTDLP_FRAGMENT_RETRIES: int = 5
     DOUYIN_BACKEND: Literal["local", "api"] = "local"
     DOUYIN_API_URL: Optional[str] = None
+    DOUYIN_API_KEY: Optional[str] = None
 
     @field_validator("ALLOWED_USER_IDS", mode="before")
     @classmethod
@@ -44,7 +45,7 @@ class Settings(BaseSettings):
             return [int(x) for x in s.replace(";", ",").split(",") if x.strip()]
         return v
 
-    @field_validator("BOT_API_BASE_URL", "YTDLP_COOKIES_FILE", "YTDLP_JS_RUNTIMES", "DOUYIN_API_URL", "MAX_UPLOAD_SIZE_MB", mode="before")
+    @field_validator("BOT_API_BASE_URL", "YTDLP_COOKIES_FILE", "YTDLP_JS_RUNTIMES", "DOUYIN_API_URL", "DOUYIN_API_KEY", "MAX_UPLOAD_SIZE_MB", mode="before")
     @classmethod
     def _empty_to_none(cls, v):
         return None if isinstance(v, str) and not v.strip() else v
