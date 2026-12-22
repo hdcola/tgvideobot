@@ -9,7 +9,14 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..models import DownloadError, FileTooLargeError, MediaItem, MediaResult, ProgressCallback
+from ..models import (
+    ContentBlock,
+    DownloadError,
+    FileTooLargeError,
+    MediaItem,
+    MediaResult,
+    ProgressCallback,
+)
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +24,10 @@ _HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitte
 _STATUS_RE = re.compile(r"^/(?:(?P<user>[^/]+)|i(?:/web)?)/status(?:es)?/(?P<id>\d+)")
 API_BASE = "https://api.fxtwitter.com"
 _RETRIES = 3
+MAX_ARTICLE_PHOTOS = 10
+MAX_ARTICLE_TEXT_CHARS = 3500
+TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
+DIVIDER_TEXT = "———"
 
 
 def parse_status_url(url: str) -> Optional[tuple[str, str]]:
@@ -110,6 +121,9 @@ class FxTwitterDownloader:
             author_url=author.get("url") or (f"https://x.com/{sn}" if sn else None),
             source_url=tweet.get("url") or f"https://x.com/i/status/{tid}",
         )
+        article = tweet.get("article")
+        if isinstance(article, dict) and article:
+            return await self._parse_article(client, tweet, article, result, tid, out_dir, max_file_bytes)
         media = tweet.get("media") or {}
         videos = media.get("videos") or []
         photos = media.get("photos") or []
@@ -138,6 +152,138 @@ class FxTwitterDownloader:
         elif not text:
             raise DownloadError("tweet has no media and no text")
         return result
+
+    @staticmethod
+    def _entity_map(raw) -> dict[str, dict]:
+        """Normalise Draft.js entityMap (dict or list of {key, value}) to {str(key): entity}."""
+        out: dict[str, dict] = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, dict):
+                    out[str(k)] = v
+        elif isinstance(raw, list):
+            for i, e in enumerate(raw):
+                if isinstance(e, dict) and isinstance(e.get("value"), dict):
+                    out[str(e.get("key", i))] = e["value"]
+        return out
+
+    @staticmethod
+    def _media_url(entry) -> Optional[tuple[str, Optional[int], Optional[int]]]:
+        info = (entry or {}).get("media_info") or {}
+        u = info.get("original_img_url") or info.get("url")
+        if not u:
+            return None
+        return u, info.get("original_img_width"), info.get("original_img_height")
+
+    async def _article_photo(self, client, url_info, items, out_dir, tid, max_file_bytes, title) -> Optional[ContentBlock]:
+        url, w, h = url_info
+        ext = Path(urlparse(url).path).suffix or ".jpg"
+        dest = out_dir / f"{tid}_a{len(items) + 1:02d}{ext}"
+        try:
+            await self._stream(client, url, dest, max_file_bytes, title)
+        except (DownloadError, FileTooLargeError) as e:
+            log.warning("x article image failed %s: %s", url, e)
+            return None
+        items.append(MediaItem(path=dest, width=w, height=h, kind="photo"))
+        return ContentBlock(kind="photo", photo_index=len(items) - 1)
+
+    async def _parse_article(self, client, tweet, article, result, tid, out_dir, max_file_bytes) -> MediaResult:
+        """X Article (Draft.js) -> ordered ContentBlocks, same shape as the WeChat article path."""
+        title = (article.get("title") or "").strip() or result.title
+        media_by_id: dict[str, dict] = {}
+        for m in article.get("media_entities") or []:
+            if isinstance(m, dict) and m.get("media_id") is not None:
+                media_by_id[str(m["media_id"])] = m
+        content = article.get("content") or {}
+        entities = self._entity_map(content.get("entityMap"))
+        items: list[MediaItem] = []
+        blocks: list[ContentBlock] = []
+        texts: list[str] = []
+        budget = MAX_ARTICLE_TEXT_CHARS - len(TRUNCATION_NOTICE)
+        used = 0
+        truncated = False
+
+        cover = (article.get("cover_media") or {})
+        cover_info = self._media_url(cover) or (
+            (cover["url"], None, None) if isinstance(cover.get("url"), str) and cover.get("url") else None
+        )
+        if cover_info:
+            b = await self._article_photo(client, cover_info, items, out_dir, tid, max_file_bytes, title)
+            if b:
+                blocks.append(b)
+
+        ol_n = 0
+        for blk in content.get("blocks") or []:
+            if not isinstance(blk, dict):
+                continue
+            btype = blk.get("type") or "unstyled"
+            if btype != "ordered-list-item":
+                ol_n = 0
+            if btype == "atomic":
+                for rng in blk.get("entityRanges") or []:
+                    ent = entities.get(str(rng.get("key")))
+                    if not ent:
+                        continue
+                    et = ent.get("type")
+                    data = ent.get("data") or {}
+                    if et == "MEDIA":
+                        if len(items) >= MAX_ARTICLE_PHOTOS:
+                            continue
+                        for mi in data.get("mediaItems") or []:
+                            info = self._media_url(media_by_id.get(str(mi.get("mediaId"))))
+                            if info and len(items) < MAX_ARTICLE_PHOTOS:
+                                b = await self._article_photo(client, info, items, out_dir, tid, max_file_bytes, title)
+                                if b:
+                                    blocks.append(b)
+                        continue
+                    if et == "MARKDOWN":
+                        val = (data.get("markdown") or "").strip()
+                    elif et == "DIVIDER":
+                        val = DIVIDER_TEXT
+                    else:
+                        continue
+                    if val:
+                        truncated, used = self._add_text(blocks, texts, "paragraph", val, used, budget)
+                        if truncated:
+                            break
+                if truncated:
+                    break
+                continue
+            val = (blk.get("text") or "").strip()
+            if not val:
+                continue
+            kind = "heading" if btype.startswith("header-") else "paragraph"
+            if btype == "unordered-list-item":
+                val = "• " + val
+            elif btype == "ordered-list-item":
+                ol_n += 1
+                val = f"{ol_n}. {val}"
+            truncated, used = self._add_text(blocks, texts, kind, val, used, budget)
+            if truncated:
+                break
+        if truncated:
+            blocks.append(ContentBlock(kind="paragraph", text=TRUNCATION_NOTICE))
+            texts.append(TRUNCATION_NOTICE)
+        result.title = title
+        result.items = items
+        result.blocks = blocks
+        result.text = "\n\n".join(texts) or result.text
+        if not blocks and not result.text:
+            raise DownloadError("x article has no content")
+        return result
+
+    @staticmethod
+    def _add_text(blocks, texts, kind, val, used, budget) -> tuple[bool, int]:
+        cost = len(val) + 1
+        if used + cost > budget:
+            if used == 0:  # a single huge first paragraph: hard clip
+                val = val[:budget].rstrip()
+                blocks.append(ContentBlock(kind=kind, text=val))
+                texts.append(val)
+            return True, used
+        blocks.append(ContentBlock(kind=kind, text=val))
+        texts.append(val)
+        return False, used + cost
 
     async def _stream(self, client, media_url: str, dest: Path, max_file_bytes, title) -> None:
         last: Exception | None = None

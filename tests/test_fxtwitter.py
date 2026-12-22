@@ -255,3 +255,98 @@ async def test_blocks_short_expanded_long_collapsed(tmp_path):
         await make_uploader(bot)(job(), res(tmp_path, 1, text="x" * n))
         rm = bot.send_rich_message.call_args.kwargs["rich_message"]
         assert any(type(b) is cls for b in rm.blocks)
+
+
+# ---- X Article (Draft.js) ----
+
+def _blk(t, text="", ents=()):
+    return {"type": t, "text": text, "entityRanges": [{"key": k, "offset": 0, "length": 1} for k in ents]}
+
+
+def _article_payload(blocks, entity_map, medias=(), cover=None):
+    return {"code": 200, "tweet": {
+        "url": "https://x.com/paluyyds/status/2135210453387362517",
+        "text": "https://x.com/i/article/1", "author": AUTHOR,
+        "article": {"id": "1", "title": "The Title", "cover_media": cover or {},
+                    "content": {"blocks": blocks, "entityMap": entity_map},
+                    "media_entities": [{"media_id": m, "media_info": {
+                        "original_img_url": f"https://pbs.twimg.com/media/{m}.jpg",
+                        "original_img_width": 5, "original_img_height": 6}} for m in medias]}}}
+
+
+def _entities_list():
+    return [
+        {"key": "0", "value": {"type": "MEDIA", "data": {"mediaItems": [{"mediaId": "m1"}]}}},
+        {"key": "1", "value": {"type": "MARKDOWN", "data": {"markdown": "| a | b |"}}},
+        {"key": "2", "value": {"type": "DIVIDER", "data": {}}},
+    ]
+
+
+def _article_blocks():
+    return [
+        _blk("header-one", "H1"), _blk("unstyled", "para"), _blk("blockquote", "quote"),
+        _blk("unstyled", "  "), _blk("code-block", "x = 1"),
+        _blk("unordered-list-item", "bullet"),
+        _blk("ordered-list-item", "one"), _blk("ordered-list-item", "two"),
+        _blk("unstyled", "mid"), _blk("ordered-list-item", "again"),
+        _blk("atomic", " ", [0]), _blk("atomic", " ", [1]), _blk("atomic", " ", [2]),
+        _blk("header-two", "H2"),
+    ]
+
+
+@pytest.mark.parametrize("as_dict", [False, True])
+async def test_article_blocks(tmp_path, as_dict):
+    em = _entities_list()
+    if as_dict:
+        em = {e["key"]: e["value"] for e in em}
+    payload = _article_payload(_article_blocks(), em, medias=["m1"])
+    r = await run(handler_for(payload), tmp_path)
+    assert r.title == "The Title" and r.downloader if hasattr(r, "downloader") else True
+    assert r.source == "fxtwitter"
+    assert [(b.kind, b.text) for b in r.blocks if b.kind != "photo"] == [
+        ("heading", "H1"), ("paragraph", "para"), ("paragraph", "quote"), ("paragraph", "x = 1"),
+        ("paragraph", "• bullet"), ("paragraph", "1. one"), ("paragraph", "2. two"),
+        ("paragraph", "mid"), ("paragraph", "1. again"),
+        ("paragraph", "| a | b |"), ("paragraph", "———"), ("heading", "H2"),
+    ]
+    kinds = [b.kind for b in r.blocks]
+    assert kinds.index("photo") == 9  # right after "1. again"
+    assert len(r.items) == 1 and r.items[0].path.exists()
+    assert "para" in r.text and "https://x.com/i/article" not in r.text
+
+
+async def test_article_cover_and_image_failure(tmp_path):
+    cover = {"media_info": {"original_img_url": "https://pbs.twimg.com/media/cover.jpg"}}
+    payload = _article_payload([_blk("unstyled", "t"), _blk("atomic", " ", [0])],
+                               _entities_list(), medias=["m1"], cover=cover)
+
+    def h(req):
+        if req.url.host == "api.fxtwitter.com":
+            return httpx.Response(200, json=payload)
+        if "m1" in req.url.path:
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"x")
+
+    r = await run(h, tmp_path)
+    assert [b.kind for b in r.blocks] == ["photo", "paragraph"]
+    assert len(r.items) == 1
+
+
+async def test_article_truncation(tmp_path):
+    from tgvideobot.downloaders.fxtwitter import MAX_ARTICLE_TEXT_CHARS, TRUNCATION_NOTICE
+    blocks = [_blk("unstyled", "p" * 1000) for _ in range(6)]
+    r = await run(handler_for(_article_payload(blocks, [])), tmp_path)
+    assert r.blocks[-1].text == TRUNCATION_NOTICE
+    assert sum(len(b.text) for b in r.blocks) <= MAX_ARTICLE_TEXT_CHARS
+    assert len(r.blocks) == 4
+
+
+async def test_article_ordered_message_and_normal_tweet_unchanged(tmp_path):
+    from aiogram.types import InputRichBlockDetails
+    from tgvideobot.bot import build_ordered_rich_message
+    blocks = [_blk("unstyled", "q" * 400) for _ in range(5)]
+    r = await run(handler_for(_article_payload(blocks, [])), tmp_path)
+    msg = build_ordered_rich_message(r)
+    assert any(isinstance(b, InputRichBlockDetails) for b in msg.blocks)
+    plain = await run(handler_for(tweet(photos(2))), tmp_path)
+    assert plain.blocks == [] and len(plain.items) == 2
