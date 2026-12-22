@@ -301,7 +301,7 @@ async def test_article_blocks(tmp_path, as_dict):
         em = {e["key"]: e["value"] for e in em}
     payload = _article_payload(_article_blocks(), em, medias=["m1"])
     r = await run(handler_for(payload), tmp_path)
-    assert r.title == "The Title" and r.downloader if hasattr(r, "downloader") else True
+    assert r.title == "The Title"
     assert r.source == "fxtwitter"
     assert [(b.kind, b.text) for b in r.blocks if b.kind != "photo"] == [
         ("heading", "H1"), ("paragraph", "para"), ("paragraph", "quote"), ("paragraph", "x = 1"),
