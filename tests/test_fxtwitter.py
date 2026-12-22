@@ -4,7 +4,15 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from tgvideobot.bot import build_text_html, make_uploader
+from aiogram.types import (
+    FSInputFile,
+    InputRichBlockCollage,
+    InputRichBlockExpandableBlockQuotation,
+    InputRichBlockPhoto,
+    InputRichMessage,
+)
+
+from tgvideobot.bot import build_rich_photo_message, build_text_html, make_uploader
 from tgvideobot.config import Settings
 from tgvideobot.downloaders import FxTwitterDownloader, YtDlpDownloader, build_registry
 from tgvideobot.downloaders.fxtwitter import parse_status_url
@@ -125,6 +133,7 @@ def job():
 
 async def test_single_photo(tmp_path):
     bot = mkbot()
+    bot.send_rich_message.side_effect = RuntimeError("no")
     await make_uploader(bot)(job(), res(tmp_path, 1))
     bot.send_photo.assert_awaited_once()
     kw = bot.send_photo.call_args.kwargs
@@ -134,7 +143,7 @@ async def test_single_photo(tmp_path):
 
 async def test_album_batches_of_ten(tmp_path):
     bot = mkbot()
-    await make_uploader(bot)(job(), res(tmp_path, 23))
+    await make_uploader(bot)(job(), res(tmp_path, 23))  # >10: no combined message
     sizes = [len(c.kwargs["media"]) for c in bot.send_media_group.call_args_list]
     assert sizes == [10, 10, 3]
     assert all(c.kwargs["message_thread_id"] == 3 and c.kwargs["reply_to_message_id"] == 7
@@ -144,13 +153,13 @@ async def test_album_batches_of_ten(tmp_path):
 
 async def test_remainder_of_one_uses_send_photo(tmp_path):
     bot = mkbot()
-    await make_uploader(bot)(job(), res(tmp_path, 11))
+    await make_uploader(bot)(job(), res(tmp_path, 11))  # >10: no combined message
     assert bot.send_media_group.await_count == 1 and bot.send_photo.await_count == 1
 
 
 async def test_rich_message_text(tmp_path):
     bot = mkbot()
-    await make_uploader(bot)(job(), res(tmp_path, 2, text="a<b"))
+    await make_uploader(bot)(job(), res(tmp_path, 0, text="a<b"))
     kw = bot.send_rich_message.call_args.kwargs
     h = kw["rich_message"].html
     assert "<blockquote expandable>a&lt;b</blockquote>" in h and "https://x.com/a/status/1" in h
@@ -180,3 +189,53 @@ async def test_video_without_text_keeps_caption(tmp_path):
 def test_long_text_truncated():
     r = MediaResult(text="x" * 10000, author="A", source_url="https://x.com/a/status/1")
     assert len(build_text_html(r)) <= 4096
+
+
+async def test_single_photo_combined_rich(tmp_path):
+    bot = mkbot()
+    await make_uploader(bot)(job(), res(tmp_path, 1, text="hi"))
+    bot.send_rich_message.assert_awaited_once()
+    kw = bot.send_rich_message.call_args.kwargs
+    rm = kw["rich_message"]
+    assert isinstance(rm, InputRichMessage) and rm.html is None
+    assert isinstance(rm.blocks[0], InputRichBlockPhoto)
+    assert rm.blocks[0].photo.media == "tg://photo?id=p0"
+    assert [m.id for m in rm.media] == ["p0"] and isinstance(rm.media[0].media.media, FSInputFile)
+    assert any(isinstance(b, InputRichBlockExpandableBlockQuotation) for b in rm.blocks)
+    assert kw["reply_parameters"].message_id == 7 and kw["message_thread_id"] == 3
+    bot.send_photo.assert_not_called()
+    bot.send_media_group.assert_not_called()
+    bot.send_message.assert_not_called()
+
+
+async def test_six_photos_combined_collage(tmp_path):
+    bot = mkbot()
+    await make_uploader(bot)(job(), res(tmp_path, 6, text="hi"))
+    bot.send_rich_message.assert_awaited_once()
+    rm = bot.send_rich_message.call_args.kwargs["rich_message"]
+    col = rm.blocks[0]
+    assert isinstance(col, InputRichBlockCollage) and len(col.blocks) == 6
+    assert all(isinstance(b, InputRichBlockPhoto) for b in col.blocks)
+    assert [m.id for m in rm.media] == [f"p{i}" for i in range(6)]
+    assert any(isinstance(b, InputRichBlockExpandableBlockQuotation) for b in rm.blocks)
+    bot.send_media_group.assert_not_called()
+
+
+async def test_combined_failure_falls_back(tmp_path):
+    bot = mkbot()
+    bot.send_rich_message.side_effect = [RuntimeError("rejected"), None]
+    await make_uploader(bot)(job(), res(tmp_path, 6, text="hi"))
+    bot.send_media_group.assert_awaited_once()
+    assert len(bot.send_media_group.call_args.kwargs["media"]) == 6
+    assert bot.send_rich_message.await_count == 2
+    assert bot.send_rich_message.call_args.kwargs["rich_message"].html is not None
+
+
+async def test_combined_message_serializes(tmp_path):
+    from aiogram.methods import SendRichMessage
+    from aiogram.client.session.aiohttp import AiohttpSession
+    rm = build_rich_photo_message(res(tmp_path, 3), res(tmp_path, 3).items)
+    files = {}
+    data = AiohttpSession().prepare_value(rm, bot=MagicMock(), files=files, _dumps_json=False)
+    assert len(files) == 3 and "attach://" in str(data["media"][0])
+    SendRichMessage(chat_id=1, rich_message=rm)

@@ -12,9 +12,16 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     FSInputFile,
     InputMediaPhoto,
+    InputRichBlockCollage,
+    InputRichBlockExpandableBlockQuotation,
+    InputRichBlockParagraph,
+    InputRichBlockPhoto,
     InputRichMessage,
+    InputRichMessageMedia,
     Message,
     ReplyParameters,
+    RichTextBold,
+    RichTextUrl,
 )
 
 from .config import Settings
@@ -235,6 +242,49 @@ async def send_post_text(bot: Bot, job: Job, result: MediaResult) -> None:
     )
 
 
+def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_LIMIT) -> InputRichMessage:
+    """One rich message: photo / collage + author link + expandable body + source link."""
+    media = []
+    blocks = []
+    for i, it in enumerate(photos):
+        mid = f"p{i}"
+        media.append(InputRichMessageMedia(id=mid, media=InputMediaPhoto(media=FSInputFile(it.path))))
+        blocks.append(InputRichBlockPhoto(photo=InputMediaPhoto(media=f"tg://photo?id={mid}")))
+    top = blocks[0] if len(blocks) == 1 else InputRichBlockCollage(blocks=blocks)
+    out = [top]
+    if result.author:
+        name = RichTextBold(text=result.author)
+        if result.author_url:
+            name = RichTextUrl(text=name, url=result.author_url)
+        out.append(InputRichBlockParagraph(text=name))
+    body = (result.text or "").strip()
+    if body:
+        room = max(limit - len(result.author or "") - 100, 100)
+        if len(body) > room:
+            body = body[: room - 1] + "…"
+        out.append(InputRichBlockExpandableBlockQuotation(blocks=[InputRichBlockParagraph(text=body)]))
+    if result.source_url:
+        out.append(InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url)))
+    return InputRichMessage(blocks=out, media=media)
+
+
+async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos) -> bool:
+    """Try a single rich message holding photos + text. True on success."""
+    if not photos or len(photos) > ALBUM_SIZE or not (result.text or result.author or result.source_url):
+        return False
+    try:
+        await bot.send_rich_message(
+            chat_id=job.chat_id,
+            rich_message=build_rich_photo_message(result, photos),
+            reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+            **_thread_kwargs(job.message_thread_id),
+        )
+        return True
+    except Exception as e:
+        log.warning("combined send_rich_message failed (job %s), falling back to photos + text: %s", job.id, e)
+        return False
+
+
 async def send_photos(bot: Bot, job: Job, items) -> None:
     for i in range(0, len(items), ALBUM_SIZE):
         chunk = items[i : i + ALBUM_SIZE]
@@ -272,6 +322,8 @@ def make_uploader(bot: Bot):
                 **_thread_kwargs(job.message_thread_id),
             )
         if photos:
+            if await send_photos_with_text(bot, job, result, photos):
+                return
             await send_photos(bot, job, photos)
         await send_post_text(bot, job, result)
 
