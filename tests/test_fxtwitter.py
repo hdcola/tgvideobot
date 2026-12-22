@@ -400,3 +400,36 @@ async def test_long_x_article_single_message_with_late_photo(tmp_path):
     r = await run(handler_for(_article_payload(blocks, [])), tmp_path)
     assert sum(len(b.text or "") for b in r.blocks) > 6000
     assert len(build_ordered_rich_messages(r)) == 1
+
+
+S1 = r"10YE=\sum_i MV_i\times\frac{D_i}{D_{10}}"
+S2 = r"DV01=MV\times D_{\mathrm{mod}}\times0.0001"
+
+
+@pytest.mark.asyncio
+async def test_article_consecutive_bracket_math(tmp_path):
+    from tgvideobot.bot import build_ordered_rich_message
+    from aiogram.types import InputRichBlockMathematicalExpression as M
+    text = rf"\[ {S1} \]\[ {S2} \]"
+    r = await run(handler_for(_article_payload([_blk("unstyled", text)], [])), tmp_path)
+    assert [(b.kind, b.text) for b in r.blocks] == [("math", S1), ("math", S2)]
+    msg = build_ordered_rich_message(r, collapse=False)
+    maths = [b for b in msg.blocks if isinstance(b, M)]
+    assert [m.expression for m in maths] == [S1, S2]
+    assert maths[0].model_dump(exclude_none=True) == {"type": "mathematical_expression", "expression": S1}
+
+
+@pytest.mark.asyncio
+async def test_article_dollar_math_multiline_mixed(tmp_path):
+    md = "前文\n$$\na=b\n+c\n$$\n中间 \\[ x^2 \\] 后文"
+    em = [{"key": "0", "value": {"type": "MARKDOWN", "data": {"markdown": md}}}]
+    r = await run(handler_for(_article_payload([_blk("atomic", " ", [0])], em)), tmp_path)
+    assert [(b.kind, b.text) for b in r.blocks] == [
+        ("paragraph", "前文"), ("math", "a=b\n+c"), ("paragraph", "中间"), ("math", "x^2"), ("paragraph", "后文")]
+    assert "a=b" in r.text
+
+
+@pytest.mark.asyncio
+async def test_article_plain_text_no_math(tmp_path):
+    r = await run(handler_for(_article_payload([_blk("unstyled", "cost $5 and $6")], [])), tmp_path)
+    assert [(b.kind, b.text) for b in r.blocks] == [("paragraph", "cost $5 and $6")]

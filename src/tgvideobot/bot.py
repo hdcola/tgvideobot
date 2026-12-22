@@ -16,6 +16,7 @@ from aiogram.types import (
     InputRichBlockCollage,
     InputRichBlockExpandableBlockQuotation,
     InputRichBlockDivider,
+    InputRichBlockMathematicalExpression,
     InputRichBlockParagraph,
     InputRichBlockPhoto,
     InputRichBlockSectionHeading,
@@ -391,6 +392,8 @@ def _to_rich_block(b: ContentBlock, result: MediaResult):
             is_striped=True,
             is_compact=True,
         )
+    if b.kind == "math":
+        return InputRichBlockMathematicalExpression(expression=b.text)
     if b.kind == "heading":
         return InputRichBlockSectionHeading(text=b.text, size=2)
     return InputRichBlockParagraph(text=b.text)

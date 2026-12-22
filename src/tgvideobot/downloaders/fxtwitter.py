@@ -30,6 +30,7 @@ MAX_ARTICLE_PARTS = 3
 MAX_TOTAL_ARTICLE_CHARS = MAX_ARTICLE_TEXT_CHARS * MAX_ARTICLE_PARTS
 TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
 DIVIDER_TEXT = "———"
+_MATH_RE = re.compile(r"\\\[(.+?)\\\]|\$\$(.+?)\$\$", re.DOTALL)
 _TABLE_SEP_CELL = re.compile(r"^:?-{1,}:?$")
 
 
@@ -47,6 +48,27 @@ def _is_sep_row(line: str) -> bool:
         return False
     cells = _split_row(line)
     return bool(cells) and all(_TABLE_SEP_CELL.match(c) for c in cells)
+
+
+def split_math_segments(text: str) -> list[tuple[str, str]]:
+    """Split text on block LaTeX (\\[ ... \\] and $$ ... $$) into ("text"|"math", str) pieces.
+    Delimiters are stripped; empty pieces are skipped. No formula -> [("text", text)]."""
+    if not _MATH_RE.search(text):
+        return [("text", text)]
+    out: list[tuple[str, str]] = []
+    pos = 0
+    for m in _MATH_RE.finditer(text):
+        pre = text[pos:m.start()].strip()
+        if pre:
+            out.append(("text", pre))
+        expr = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+        if expr:
+            out.append(("math", expr))
+        pos = m.end()
+    tail = text[pos:].strip()
+    if tail:
+        out.append(("text", tail))
+    return out
 
 
 def parse_markdown_segments(md: str) -> list[tuple[str, object]]:
@@ -346,6 +368,23 @@ class FxTwitterDownloader:
 
     @staticmethod
     def _add_text(blocks, texts, kind, val, used, budget) -> tuple[bool, int]:
+        if kind == "paragraph":
+            segs = split_math_segments(val)
+            if any(k == "math" for k, _ in segs):
+                truncated = False
+                for k, v in segs:
+                    if k == "math":
+                        truncated, used = FxTwitterDownloader._add_special(
+                            blocks, texts, ContentBlock(kind="math", text=v), v, used, budget)
+                    else:
+                        truncated, used = FxTwitterDownloader._add_plain(blocks, texts, "paragraph", v, used, budget)
+                    if truncated:
+                        break
+                return truncated, used
+        return FxTwitterDownloader._add_plain(blocks, texts, kind, val, used, budget)
+
+    @staticmethod
+    def _add_plain(blocks, texts, kind, val, used, budget) -> tuple[bool, int]:
         cost = len(val) + 1
         if used + cost > budget:
             if used == 0:  # a single huge first paragraph: hard clip
