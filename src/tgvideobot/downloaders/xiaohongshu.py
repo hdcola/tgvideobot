@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import re
 from pathlib import Path
@@ -10,7 +11,6 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from ..models import DownloadError, FileTooLargeError, MediaItem, MediaResult, ProgressCallback
-from .ytdlp import YtDlpDownloader
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +23,9 @@ _MOBILE_UA = (
 )
 _STATE_RE = re.compile(r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>", re.S)
 _UNDEF_RE = re.compile(r"(?<=[:,\[])\s*undefined\b")
+_TIMEOUT = httpx.Timeout(connect=15.0, read=30.0, write=30.0, pool=15.0)
+_ATTEMPTS = 3
+_BACKOFF = 1.0
 _NOTE_ID_RE = re.compile(r"/(?:discovery/item|explore|item)/([0-9a-f]{16,32})", re.I)
 
 
@@ -69,7 +72,9 @@ class XiaohongshuDownloader:
     Follows xhslink.com short links with a mobile UA, unwraps ``/login?redirectPath=``
     bounces, parses ``window.__INITIAL_STATE__`` for ``noteData.data.noteData.video``
     (no cookies needed) and streams the direct (watermark-free) h264 stream. Any
-    parse/network failure is logged and falls back to yt-dlp. Captcha / login walls are
+    parse/network failure raises DownloadError (with the exception class name) so the registry
+    falls back to the generic yt-dlp adapter exactly once; no inner yt-dlp run. Transient
+    httpx timeout/transport errors are retried a few times. Captcha / login walls are
     never bypassed. FileTooLargeError is never swallowed.
     """
 
@@ -79,12 +84,27 @@ class XiaohongshuDownloader:
         self,
         cookies_file: Optional[str] = None,
         client: Optional[httpx.AsyncClient] = None,
-        timeout: float = 30.0,
-        **ytdlp_kwargs,
+        timeout: Optional[httpx.Timeout | float] = None,
+        attempts: int = _ATTEMPTS,
+        backoff: float = _BACKOFF,
+        **_ignored,  # cookies/yt-dlp kwargs kept for registry compatibility
     ):
-        self._ytdlp = YtDlpDownloader(cookies_file=cookies_file, name=self.name, **ytdlp_kwargs)
         self._client = client
-        self._timeout = timeout
+        self._timeout = timeout if timeout is not None else _TIMEOUT
+        self._attempts = max(1, attempts)
+        self._backoff = backoff
+
+    async def _retry(self, what: str, fn):
+        """Run ``fn`` retrying transient httpx timeout/transport errors with short backoff."""
+        for i in range(1, self._attempts + 1):
+            try:
+                return await fn()
+            except (httpx.TimeoutException, httpx.TransportError) as e:
+                if i >= self._attempts:
+                    raise
+                log.info("xiaohongshu %s transient %s: %s (attempt %d/%d)", what,
+                         type(e).__name__, e, i, self._attempts)
+                await asyncio.sleep(self._backoff * i)
 
     def can_handle(self, url: str) -> bool:
         return is_xhs_url(url)
@@ -98,11 +118,10 @@ class XiaohongshuDownloader:
     ) -> MediaResult:
         try:
             return await self._native_fetch(url, out_dir, progress_cb, max_file_bytes)
-        except FileTooLargeError:
+        except (FileTooLargeError, DownloadError):
             raise
-        except Exception as e:  # noqa: BLE001 - any native failure -> yt-dlp fallback
-            log.warning("xiaohongshu native parse failed (%s: %s); falling back to yt-dlp", type(e).__name__, e)
-            return await self._ytdlp.download(url, out_dir, progress_cb, max_file_bytes=max_file_bytes)
+        except Exception as e:  # noqa: BLE001 - registry falls back to yt-dlp
+            raise DownloadError(f"xiaohongshu native fetch failed: {type(e).__name__}: {e}") from e
 
     async def _native_fetch(self, url, out_dir: Path, progress_cb, max_file_bytes) -> MediaResult:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -119,14 +138,16 @@ class XiaohongshuDownloader:
             last: Optional[Exception] = None
             for vurl in info["video_urls"]:
                 try:
-                    await self._stream(client, vurl, dest, progress_cb, max_file_bytes, title)
+                    await self._retry("video stream", lambda: self._stream(
+                        client, vurl, dest, progress_cb, max_file_bytes, title))
                     last = None
                     break
                 except httpx.HTTPError as e:
                     dest.unlink(missing_ok=True)
                     last = e
             if last is not None:
-                raise DownloadError(f"xiaohongshu video download failed: {last}") from last
+                raise DownloadError(
+                    f"xiaohongshu video download failed: {type(last).__name__}: {last}") from last
             thumb = None
             if info.get("cover"):
                 try:
@@ -148,9 +169,9 @@ class XiaohongshuDownloader:
     async def _get_state(self, client: httpx.AsyncClient, url: str) -> tuple[Optional[dict], str, str]:
         headers = {"User-Agent": _MOBILE_UA, "Referer": "https://www.xiaohongshu.com/"}
         try:
-            r = await client.get(url, headers=headers)
+            r = await self._retry("page request", lambda: client.get(url, headers=headers))
         except httpx.HTTPError as e:
-            raise DownloadError(f"xiaohongshu page request failed: {e}") from e
+            raise DownloadError(f"xiaohongshu page request failed: {type(e).__name__}: {e}") from e
         final = str(r.url)
         unwrapped = unwrap_login_redirect(final)
         if unwrapped != final:

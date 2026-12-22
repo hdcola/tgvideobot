@@ -5,7 +5,7 @@ import httpx
 
 from tgvideobot.downloaders import XiaohongshuDownloader, build_registry
 from tgvideobot.downloaders.xiaohongshu import to_xiaohongshu_host, unwrap_login_redirect
-from tgvideobot.models import FileTooLargeError, MediaResult
+from tgvideobot.models import DownloadError, FileTooLargeError
 import pytest
 
 SHORT = "https://xhslink.com/o/abc"
@@ -57,15 +57,6 @@ def make(video=b"v" * 100, mode="ok", seen=None, size=100):
     return httpx.AsyncClient(transport=httpx.MockTransport(h), follow_redirects=True)
 
 
-class FakeYt:
-    def __init__(self):
-        self.called = False
-
-    async def download(self, url, out_dir, cb, max_file_bytes=None):
-        self.called = True
-        return MediaResult(items=[], source="yt")
-
-
 def test_url_helpers():
     d = XiaohongshuDownloader()
     for u in (SHORT, "https://www.xiaohongshu.com/explore/x", "https://www.rednote.com/login", "https://xhslink.com/a/b"):
@@ -81,13 +72,11 @@ async def test_short_link_ssr_ok(tmp_path):
     seen = []
     async with make(seen=seen) as c:
         d = XiaohongshuDownloader(client=c)
-        d._ytdlp = FakeYt()
         r = await d.download(SHORT, tmp_path)
     assert r.source == "xiaohongshu" and r.title == "T"
     it = r.items[0]
     assert it.path.read_bytes() == b"v" * 100 and it.height == 1280 and abs(it.duration - 36.843) < 1e-6
     assert it.thumbnail.exists()
-    assert not d._ytdlp.called
     assert all(MUA_MARK in ua for _, ua in seen)
 
 
@@ -95,10 +84,9 @@ async def test_login_redirect_restored(tmp_path):
     seen = []
     async with make(mode="login", seen=seen) as c:
         d = XiaohongshuDownloader(client=c)
-        d._ytdlp = FakeYt()
         login = "https://www.rednote.com/login?redirectPath=" + quote(REAL, safe="")
         r = await d.download(login, tmp_path)
-    assert r.source == "xiaohongshu" and not d._ytdlp.called
+    assert r.source == "xiaohongshu"
     # rednote real URL bounced to login again -> xiaohongshu.com variant succeeded
     assert any(u.startswith("https://www.xiaohongshu.com/discovery/item/") for u, _ in seen)
 
@@ -106,29 +94,64 @@ async def test_login_redirect_restored(tmp_path):
 async def test_too_large_estimate_no_fallback(tmp_path):
     async with make(size=10_000) as c:
         d = XiaohongshuDownloader(client=c)
-        d._ytdlp = FakeYt()
         with pytest.raises(FileTooLargeError):
             await d.download(SHORT, tmp_path, max_file_bytes=1000)
-    assert not d._ytdlp.called and not list(tmp_path.glob("*.mp4"))
+    assert not list(tmp_path.glob("*.mp4"))
 
 
 async def test_too_large_during_stream(tmp_path):
     async with make(video=b"v" * 5000, size=0) as c:
         d = XiaohongshuDownloader(client=c)
-        d._ytdlp = FakeYt()
         with pytest.raises(FileTooLargeError):
             await d.download(SHORT, tmp_path, max_file_bytes=1000)
-    assert not d._ytdlp.called and not list(tmp_path.glob("*.mp4"))
+    assert not list(tmp_path.glob("*.mp4"))
 
 
-async def test_failure_falls_back_to_ytdlp(tmp_path, caplog):
+async def test_native_failure_raises_downloaderror_no_inner_ytdlp(tmp_path):
     async with make(mode="nostate") as c:
         d = XiaohongshuDownloader(client=c)
-        d._ytdlp = FakeYt()
-        with caplog.at_level("WARNING"):
-            r = await d.download(SHORT, tmp_path)
-    assert d._ytdlp.called and r.source == "yt"
-    assert "falling back to yt-dlp" in caplog.text and "no __INITIAL_STATE__" in caplog.text
+        assert not hasattr(d, "_ytdlp")  # registry owns the single yt-dlp fallback
+        with pytest.raises(DownloadError, match="no __INITIAL_STATE__"):
+            await d.download(SHORT, tmp_path)
+
+
+async def test_timeout_error_message_has_class_name_and_retries(tmp_path):
+    calls = []
+
+    def h(req):
+        calls.append(1)
+        raise httpx.ReadTimeout("")  # str(exc) == ""
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(h), follow_redirects=True) as c:
+        d = XiaohongshuDownloader(client=c, attempts=3, backoff=0)
+        with pytest.raises(DownloadError, match=r"page request failed: ReadTimeout: "):
+            await d.download(SHORT, tmp_path)
+    assert len(calls) == 3
+
+
+async def test_transient_error_retried_then_ok(tmp_path):
+    inner = make()
+    n = {"c": 0}
+    real = inner._transport.handle_async_request
+
+    class Flaky(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, req):
+            if req.url.host == "xhslink.com":
+                n["c"] += 1
+                if n["c"] < 3:
+                    raise httpx.ConnectTimeout("")
+            return await real(req)
+
+    async with httpx.AsyncClient(transport=Flaky(), follow_redirects=True) as c:
+        d = XiaohongshuDownloader(client=c, attempts=3, backoff=0)
+        r = await d.download(SHORT, tmp_path)
+    await inner.aclose()
+    assert n["c"] == 3 and r.source == "xiaohongshu"
+
+
+def test_default_timeout_relaxed():
+    t = XiaohongshuDownloader()._timeout
+    assert t.connect == 15.0 and t.read == 30.0
 
 
 def test_registered_before_ytdlp():
