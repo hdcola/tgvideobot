@@ -3,6 +3,7 @@ from __future__ import annotations
 from ..config import Settings
 from .base import Downloader, DownloaderRegistry
 from .douyin import DouyinApiDownloader, DouyinLocalDownloader
+from .xiaohongshu import XiaohongshuDownloader
 from .ytdlp import YtDlpDownloader
 
 __all__ = [
@@ -10,6 +11,7 @@ __all__ = [
     "DownloaderRegistry",
     "DouyinApiDownloader",
     "DouyinLocalDownloader",
+    "XiaohongshuDownloader",
     "YtDlpDownloader",
     "build_registry",
 ]
@@ -26,5 +28,6 @@ def build_registry(s: Settings) -> DownloaderRegistry:
         fragment_retries=s.YTDLP_FRAGMENT_RETRIES,
     )
     reg.register(DouyinLocalDownloader(s.YTDLP_COOKIES_FILE, **kw))
+    reg.register(XiaohongshuDownloader(s.YTDLP_COOKIES_FILE, **kw))
     reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE, **kw))
     return reg
