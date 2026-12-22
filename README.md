@@ -18,6 +18,7 @@ A Telegram bot (Python + aiogram 3). Drop a link — even buried in messy share 
 | **Xiaohongshu / RedNote** | Mobile User-Agent + SSR parsing |
 | **Facebook** | `yt-dlp` |
 | **Instagram** | `yt-dlp` |
+| **Threads** | `threads.com` / `threads.net`: OpenGraph + public `/embed` page (full text, images, video) |
 | **WeChat Official Account articles** | `mp.weixin.qq.com`, ordered text and images |
 
 Extra domains can be added with `EXTRA_SUPPORTED_DOMAINS`.
