@@ -12,6 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     FSInputFile,
     InputMediaPhoto,
+    InputRichBlockBlockQuotation,
     InputRichBlockCollage,
     InputRichBlockExpandableBlockQuotation,
     InputRichBlockParagraph,
@@ -197,9 +198,10 @@ def build_router(s: Settings, pipeline_getter) -> Router:
 
 ALBUM_SIZE = 10
 TEXT_LIMIT = 4096
+COLLAPSE_TEXT_THRESHOLD = 200  # body longer than this is quoted collapsed
 
 
-def build_text_html(result: MediaResult, *, expandable: bool = True, limit: int = TEXT_LIMIT) -> str:
+def build_text_html(result: MediaResult, *, expandable: Optional[bool] = None, limit: int = TEXT_LIMIT) -> str:
     """Author link + quoted body + source link, as Telegram-compatible HTML."""
     head = ""
     if result.author:
@@ -210,6 +212,8 @@ def build_text_html(result: MediaResult, *, expandable: bool = True, limit: int 
     room = max(limit - len(head) - len(foot) - 60, 100)
     if len(body) > room:
         body = body[: room - 1] + "…"
+    if expandable is None:
+        expandable = len(body) > COLLAPSE_TEXT_THRESHOLD
     tag = "blockquote expandable" if expandable else "blockquote"
     quote = f"<{tag}>{html.escape(body)}</blockquote>" if body else ""
     return f"{head}{quote}{foot}"
@@ -258,7 +262,12 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
         room = max(limit - len(result.author or "") - 100, 100)
         if len(body) > room:
             body = body[: room - 1] + "…"
-        out.append(InputRichBlockExpandableBlockQuotation(blocks=[InputRichBlockParagraph(text=body)]))
+        quote_cls = (
+            InputRichBlockExpandableBlockQuotation
+            if len(body) > COLLAPSE_TEXT_THRESHOLD
+            else InputRichBlockBlockQuotation
+        )
+        out.append(quote_cls(blocks=[InputRichBlockParagraph(text=body)]))
     if result.source_url:
         out.append(InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url)))
     return InputRichMessage(blocks=out)

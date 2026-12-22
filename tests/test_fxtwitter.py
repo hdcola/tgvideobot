@@ -7,6 +7,7 @@ import pytest
 from aiogram.types import (
     FSInputFile,
     InputRichBlockCollage,
+    InputRichBlockBlockQuotation,
     InputRichBlockExpandableBlockQuotation,
     InputRichBlockPhoto,
     InputRichMessage,
@@ -162,7 +163,7 @@ async def test_rich_message_text(tmp_path):
     await make_uploader(bot)(job(), res(tmp_path, 0, text="a<b"))
     kw = bot.send_rich_message.call_args.kwargs
     h = kw["rich_message"].html
-    assert "<blockquote expandable>a&lt;b</blockquote>" in h and "https://x.com/a/status/1" in h
+    assert "<blockquote>a&lt;b</blockquote>" in h and "https://x.com/a/status/1" in h
     assert kw["reply_parameters"].message_id == 7 and kw["message_thread_id"] == 3
     bot.send_message.assert_not_called()
 
@@ -170,7 +171,7 @@ async def test_rich_message_text(tmp_path):
 async def test_rich_fallback_to_html(tmp_path):
     bot = mkbot()
     bot.send_rich_message.side_effect = RuntimeError("method not found")
-    await make_uploader(bot)(job(), res(tmp_path, 0))
+    await make_uploader(bot)(job(), res(tmp_path, 0, text="x" * 300))
     kw = bot.send_message.call_args.kwargs
     assert kw["parse_mode"] == "HTML" and "<blockquote expandable>" in kw["text"]
     assert kw["message_thread_id"] == 3
@@ -200,7 +201,7 @@ async def test_single_photo_combined_rich(tmp_path):
     assert isinstance(rm, InputRichMessage) and rm.html is None
     assert isinstance(rm.blocks[0], InputRichBlockPhoto)
     assert isinstance(rm.blocks[0].photo.media, FSInputFile) and rm.media is None
-    assert any(isinstance(b, InputRichBlockExpandableBlockQuotation) for b in rm.blocks)
+    assert any(isinstance(b, InputRichBlockBlockQuotation) for b in rm.blocks)
     assert kw["reply_parameters"].message_id == 7 and kw["message_thread_id"] == 3
     bot.send_photo.assert_not_called()
     bot.send_media_group.assert_not_called()
@@ -216,7 +217,7 @@ async def test_six_photos_combined_collage(tmp_path):
     assert isinstance(col, InputRichBlockCollage) and len(col.blocks) == 6
     assert all(isinstance(b, InputRichBlockPhoto) for b in col.blocks)
     assert all(isinstance(b.photo.media, FSInputFile) for b in col.blocks) and rm.media is None
-    assert any(isinstance(b, InputRichBlockExpandableBlockQuotation) for b in rm.blocks)
+    assert any(isinstance(b, InputRichBlockBlockQuotation) for b in rm.blocks)
     bot.send_media_group.assert_not_called()
 
 
@@ -239,3 +240,18 @@ async def test_combined_message_serializes(tmp_path):
     assert len(files) == 3
     assert "tg://photo" not in str(data) and str(data).count("attach://") == 3
     SendRichMessage(chat_id=1, rich_message=rm)
+
+
+async def test_html_short_expanded_long_collapsed(tmp_path):
+    for n, tag in ((200, "<blockquote>"), (201, "<blockquote expandable>")):
+        bot = mkbot()
+        await make_uploader(bot)(job(), res(tmp_path, 0, text="x" * n))
+        assert tag in bot.send_rich_message.call_args.kwargs["rich_message"].html
+
+
+async def test_blocks_short_expanded_long_collapsed(tmp_path):
+    for n, cls in ((200, InputRichBlockBlockQuotation), (201, InputRichBlockExpandableBlockQuotation)):
+        bot = mkbot()
+        await make_uploader(bot)(job(), res(tmp_path, 1, text="x" * n))
+        rm = bot.send_rich_message.call_args.kwargs["rich_message"]
+        assert any(type(b) is cls for b in rm.blocks)
