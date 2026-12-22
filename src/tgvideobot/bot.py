@@ -17,7 +17,6 @@ from aiogram.types import (
     InputRichBlockParagraph,
     InputRichBlockPhoto,
     InputRichMessage,
-    InputRichMessageMedia,
     Message,
     ReplyParameters,
     RichTextBold,
@@ -244,12 +243,9 @@ async def send_post_text(bot: Bot, job: Job, result: MediaResult) -> None:
 
 def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_LIMIT) -> InputRichMessage:
     """One rich message: photo / collage + author link + expandable body + source link."""
-    media = []
-    blocks = []
-    for i, it in enumerate(photos):
-        mid = f"p{i}"
-        media.append(InputRichMessageMedia(id=mid, media=InputMediaPhoto(media=FSInputFile(it.path))))
-        blocks.append(InputRichBlockPhoto(photo=InputMediaPhoto(media=f"tg://photo?id={mid}")))
+    # Local files are embedded directly in the photo blocks; aiogram turns each
+    # FSInputFile into an attach://<uuid> multipart field.
+    blocks = [InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(it.path))) for it in photos]
     top = blocks[0] if len(blocks) == 1 else InputRichBlockCollage(blocks=blocks)
     out = [top]
     if result.author:
@@ -265,7 +261,7 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
         out.append(InputRichBlockExpandableBlockQuotation(blocks=[InputRichBlockParagraph(text=body)]))
     if result.source_url:
         out.append(InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url)))
-    return InputRichMessage(blocks=out, media=media)
+    return InputRichMessage(blocks=out)
 
 
 async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos) -> bool:

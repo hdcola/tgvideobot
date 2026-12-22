@@ -199,8 +199,7 @@ async def test_single_photo_combined_rich(tmp_path):
     rm = kw["rich_message"]
     assert isinstance(rm, InputRichMessage) and rm.html is None
     assert isinstance(rm.blocks[0], InputRichBlockPhoto)
-    assert rm.blocks[0].photo.media == "tg://photo?id=p0"
-    assert [m.id for m in rm.media] == ["p0"] and isinstance(rm.media[0].media.media, FSInputFile)
+    assert isinstance(rm.blocks[0].photo.media, FSInputFile) and rm.media is None
     assert any(isinstance(b, InputRichBlockExpandableBlockQuotation) for b in rm.blocks)
     assert kw["reply_parameters"].message_id == 7 and kw["message_thread_id"] == 3
     bot.send_photo.assert_not_called()
@@ -216,7 +215,7 @@ async def test_six_photos_combined_collage(tmp_path):
     col = rm.blocks[0]
     assert isinstance(col, InputRichBlockCollage) and len(col.blocks) == 6
     assert all(isinstance(b, InputRichBlockPhoto) for b in col.blocks)
-    assert [m.id for m in rm.media] == [f"p{i}" for i in range(6)]
+    assert all(isinstance(b.photo.media, FSInputFile) for b in col.blocks) and rm.media is None
     assert any(isinstance(b, InputRichBlockExpandableBlockQuotation) for b in rm.blocks)
     bot.send_media_group.assert_not_called()
 
@@ -237,5 +236,6 @@ async def test_combined_message_serializes(tmp_path):
     rm = build_rich_photo_message(res(tmp_path, 3), res(tmp_path, 3).items)
     files = {}
     data = AiohttpSession().prepare_value(rm, bot=MagicMock(), files=files, _dumps_json=False)
-    assert len(files) == 3 and "attach://" in str(data["media"][0])
+    assert len(files) == 3
+    assert "tg://photo" not in str(data) and str(data).count("attach://") == 3
     SendRichMessage(chat_id=1, rich_message=rm)
