@@ -126,3 +126,7 @@ See [docs/DEPLOY.md](docs/DEPLOY.md) for the full guide, including the Douyin v5
 ```bash
 pytest
 ```
+
+## License
+
+This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`).
