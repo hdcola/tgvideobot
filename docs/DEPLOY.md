@@ -29,7 +29,7 @@
 
 | 变量 | 类型 | 默认值 | 必填 | 说明 |
 |---|---|---|---|---|
-| `MAX_UPLOAD_SIZE_MB` | int | 空 → 官方 API 为 `50`，`BOT_API_LOCAL_MODE=true` 时为 `2000` | 否 | 超过上限的视频会在下载前（按预估大小）或下载中/后被跳过，并给出友好提示。`FileTooLargeError` **不会**触发回退到其它下载器，直接提示用户 |
+| `MAX_UPLOAD_SIZE_MB` | float | 空 → 官方 API 为 `50`，`BOT_API_LOCAL_MODE=true` 时为 `2000` | 否 | 超过上限的视频会在下载前（按预估大小）或下载中/后被跳过，并给出友好提示。`FileTooLargeError` **不会**触发回退到其它下载器，直接提示用户 |
 
 ### yt-dlp
 
