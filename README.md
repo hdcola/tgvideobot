@@ -34,6 +34,8 @@ python -m tgvideobot.main
 | `BOT_API_BASE_URL` | – | Local Bot API Server URL, e.g. `http://telegram-bot-api:8081` |
 | `BOT_API_LOCAL_MODE` | `false` | Enable `--local` file-path mode of the Local Bot API Server |
 | `ALLOWED_USER_IDS` | empty (everyone) | Comma-separated or JSON list of user ids |
+| `ALLOWED_CHAT_IDS` | empty | Chat/group ids (may be negative); allowed if user OR chat matches |
+| `EXTRA_SUPPORTED_DOMAINS` | empty | Extra domains to auto-download besides built-ins |
 | `DOWNLOAD_DIR` | `./data/downloads` | Per-job subdirectories are created here |
 | `DOWNLOAD_CONCURRENCY` | `2` | Download workers |
 | `UPLOAD_CONCURRENCY` | `2` | Upload workers |

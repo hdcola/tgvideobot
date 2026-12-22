@@ -13,7 +13,7 @@ from aiogram.types import FSInputFile, Message
 from .config import Settings
 from .models import MediaResult
 from .pipeline import Job, Pipeline, QueueFullError
-from .urls import extract_urls
+from .urls import extract_urls, filter_supported_urls
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,38 @@ async def _safe_edit(bot: Bot, job: Job, text: str) -> bool:
         return "not modified" in str(e)
 
 
+def _thread_kwargs(thread_id: Optional[int]) -> dict:
+    return {"message_thread_id": thread_id} if thread_id is not None else {}
+
+
+async def handle_message(m: Message, s: Settings, pipeline_getter) -> None:
+    """Auto-enqueue supported links from text/caption; silently ignore everything else."""
+    if m.from_user and m.from_user.is_bot:
+        return
+    if not s.is_allowed(m.from_user.id if m.from_user else None, m.chat.id):
+        return
+    text = f"{m.text or ''}\n{m.caption or ''}"
+    urls = filter_supported_urls(extract_urls(text), s.EXTRA_SUPPORTED_DOMAINS)
+    if not urls:
+        return
+    thread_id = getattr(m, "message_thread_id", None)
+    for url in urls:
+        job = Job(
+            url=url,
+            chat_id=m.chat.id,
+            user_id=m.from_user.id if m.from_user else 0,
+            reply_to=m.message_id,
+            message_thread_id=thread_id,
+        )
+        status = await m.reply(STATUS_TEXT["queued"])
+        job.status_message_id = status.message_id
+        try:
+            pipeline_getter().submit(job)
+        except QueueFullError:
+            await _safe_edit(status.bot, job, "Queue is full, please try again later.")
+            return
+
+
 def create_bot(s: Settings) -> Bot:
     session = None
     if s.BOT_API_BASE_URL:
@@ -51,18 +83,30 @@ def build_router(s: Settings, pipeline_getter) -> Router:
     router = Router()
 
     def allowed(m: Message) -> bool:
-        return s.is_allowed(m.from_user.id if m.from_user else None)
+        return s.is_allowed(m.from_user.id if m.from_user else None, m.chat.id)
+
+    def denied_reply(m: Message) -> bool:
+        # Only talk back in private chats; stay silent in groups.
+        return m.chat.type == "private"
 
     @router.message(Command("start"))
     async def start(m: Message):
+        if m.from_user and m.from_user.is_bot:
+            return
         if not allowed(m):
-            return await m.answer("⛔ Not authorized.")
-        await m.answer("Send me a Douyin / YouTube / ... link and I'll fetch the video.")
+            if denied_reply(m):
+                await m.answer("⛔ Not authorized.")
+            return
+        await m.answer("Send me a Douyin / YouTube / X / Xiaohongshu link and I'll fetch the video.")
 
     @router.message(Command("status"))
     async def status(m: Message):
+        if m.from_user and m.from_user.is_bot:
+            return
         if not allowed(m):
-            return await m.answer("⛔ Not authorized.")
+            if denied_reply(m):
+                await m.answer("⛔ Not authorized.")
+            return
         st = pipeline_getter().get_stats()
         await m.answer(
             f"Downloading: {st['active_downloads']}/{st['download_concurrency']} "
@@ -71,27 +115,9 @@ def build_router(s: Settings, pipeline_getter) -> Router:
             f"(queued {st['queued_uploads']})"
         )
 
-    @router.message(F.text)
+    @router.message(F.text | F.caption)
     async def on_text(m: Message):
-        if not allowed(m):
-            return await m.answer("⛔ Not authorized.")
-        urls = extract_urls(m.text or "")
-        if not urls:
-            return await m.answer("No link found in your message.")
-        for url in urls:
-            job = Job(
-                url=url,
-                chat_id=m.chat.id,
-                user_id=m.from_user.id if m.from_user else 0,
-                reply_to=m.message_id,
-            )
-            status = await m.reply(STATUS_TEXT["queued"])
-            job.status_message_id = status.message_id
-            try:
-                pipeline_getter().submit(job)
-            except QueueFullError:
-                await _safe_edit(status.bot, job, "Queue is full, please try again later.")
-                return
+        await handle_message(m, s, pipeline_getter)
 
     return router
 
@@ -109,6 +135,7 @@ def make_uploader(bot: Bot):
                 thumbnail=FSInputFile(item.thumbnail) if item.thumbnail else None,
                 reply_to_message_id=job.reply_to,
                 supports_streaming=True,
+                **_thread_kwargs(job.message_thread_id),
             )
 
     return upload
@@ -136,7 +163,9 @@ def make_error_notifier(bot: Bot):
         text = f"⚠️ {err[:500]}" if _is_oversize(err) else f"❌ Failed\n{err[:500]}"
         if await _safe_edit(bot, job, text):
             return
-        await bot.send_message(job.chat_id, text, reply_to_message_id=job.reply_to)
+        await bot.send_message(
+            job.chat_id, text, reply_to_message_id=job.reply_to, **_thread_kwargs(job.message_thread_id)
+        )
 
     return notify
 

@@ -14,6 +14,8 @@
 | `BOT_API_BASE_URL` | URL | 空（官方 API） | 否 | Local Bot API Server 地址，如 `http://telegram-bot-api:8081` |
 | `BOT_API_LOCAL_MODE` | bool | `false` | 否 | 使用 Local Bot API 的 `--local` 文件路径模式（上传不再走 HTTP 流，走共享卷路径） |
 | `ALLOWED_USER_IDS` | 逗号分隔或 JSON 列表 | 空 | 否 | 用户白名单；留空 = 所有人可用 |
+| `ALLOWED_CHAT_IDS` | 逗号分隔或 JSON 列表 | 空 | 否 | 群/会话白名单，支持负数群 ID（如 `-1001234567890`）。与 `ALLOWED_USER_IDS` 均为空 = 全部放行；任一非空 = 用户 **或** 群命中即放行，否则静默忽略 |
+| `EXTRA_SUPPORTED_DOMAINS` | 逗号分隔或 JSON 列表 | 空 | 否 | 在内置平台域名（YouTube / 抖音 / X(Twitter) / 小红书）之外额外自动下载的域名，按后缀边界匹配子域名 |
 
 ### 并发与队列
 
@@ -56,6 +58,17 @@
 | `api` | `DouyinApiDownloader`（v5 sidecar）→ `DouyinLocalDownloader` → `yt-dlp` | 方案 3：调用 v5 `POST /api/v1/parse?wait=25`（`202` 轮询、镜像 urls、`access.referer`、`size_bytes` 预检）；sidecar 不可用时先降级到方案 2，再到 yt-dlp。`DOUYIN_API_URL` 为空时等同于 `local` |
 
 两种后端下 `FileTooLargeError` 都直接透传，不会触发回退。非抖音链接始终走 `yt-dlp`。
+
+### 群聊使用
+
+Bot 只对**受支持平台域名**的链接自动入队，其它消息（含不支持的链接）一律静默忽略；会读取消息正文 `text` 与媒体说明 `caption`，并忽略所有 Bot（含自己）发的消息。话题群（Forum Topic）的回复会自动发到原话题（`message_thread_id`）。
+
+配置步骤：
+
+1. 在 @BotFather 执行 `/setprivacy` → 选择你的 Bot → **Disable**（关闭 Group Privacy），否则 Bot 在群里收不到普通消息。
+2. 修改 Privacy 后，需要**把 Bot 移出群再重新加入**才会生效。
+3. 把 Bot 拉进群；（可选）在 `.env` 设置 `ALLOWED_CHAT_IDS=-100xxxxxxxxxx` 限制只在该群响应（群 ID 可通过 @RawDataBot 等获取）。
+4. 重启 Bot；在群里发一条受支持的链接测试。
 
 ## 2. 部署方式一：轻量单机（默认，推荐起步）
 

@@ -30,6 +30,7 @@ class Job:
     user_id: int = 0
     reply_to: Optional[int] = None
     status_message_id: Optional[int] = None
+    message_thread_id: Optional[int] = None
     id: int = 0
     extra: dict[str, Any] = field(default_factory=dict)
 

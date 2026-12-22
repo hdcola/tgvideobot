@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     # Upload size cap in MB; None = 2000 with Local Bot API Server, else 50 (official API)
     MAX_UPLOAD_SIZE_MB: Optional[float] = None
     ALLOWED_USER_IDS: Annotated[list[int], NoDecode] = []
+    # Chat (group) whitelist; negative ids like -1001234567890 are supported
+    ALLOWED_CHAT_IDS: Annotated[list[int], NoDecode] = []
+    # Extra domains (besides the built-in list) that are auto-downloaded
+    EXTRA_SUPPORTED_DOMAINS: Annotated[list[str], NoDecode] = []
     DOWNLOAD_DIR: Path = Path("./data/downloads")
     DOWNLOAD_CONCURRENCY: int = 2
     UPLOAD_CONCURRENCY: int = 2
@@ -29,7 +33,7 @@ class Settings(BaseSettings):
     DOUYIN_API_URL: Optional[str] = None
     DOUYIN_API_KEY: Optional[str] = None
 
-    @field_validator("ALLOWED_USER_IDS", mode="before")
+    @field_validator("ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS", mode="before")
     @classmethod
     def _parse_ids(cls, v):
         if v is None or v == "":
@@ -43,6 +47,20 @@ class Settings(BaseSettings):
 
                 return json.loads(s)
             return [int(x) for x in s.replace(";", ",").split(",") if x.strip()]
+        return v
+
+    @field_validator("EXTRA_SUPPORTED_DOMAINS", mode="before")
+    @classmethod
+    def _parse_domains(cls, v):
+        if v is None or v == "":
+            return []
+        if isinstance(v, str):
+            s = v.strip()
+            if s.startswith("["):
+                import json
+
+                return json.loads(s)
+            return [x.strip() for x in s.replace(";", ",").split(",") if x.strip()]
         return v
 
     @field_validator("BOT_API_BASE_URL", "YTDLP_COOKIES_FILE", "YTDLP_JS_RUNTIMES", "DOUYIN_API_URL", "DOUYIN_API_KEY", "MAX_UPLOAD_SIZE_MB", mode="before")
@@ -60,5 +78,10 @@ class Settings(BaseSettings):
     def effective_max_upload_bytes(self) -> int:
         return int(self.effective_max_upload_mb * 1024 * 1024)
 
-    def is_allowed(self, user_id: int | None) -> bool:
-        return not self.ALLOWED_USER_IDS or (user_id in self.ALLOWED_USER_IDS)
+    def is_allowed(self, user_id: int | None, chat_id: int | None = None) -> bool:
+        """Both whitelists empty -> allow all; otherwise user OR chat must match."""
+        if not self.ALLOWED_USER_IDS and not self.ALLOWED_CHAT_IDS:
+            return True
+        return (user_id is not None and user_id in self.ALLOWED_USER_IDS) or (
+            chat_id is not None and chat_id in self.ALLOWED_CHAT_IDS
+        )
