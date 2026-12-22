@@ -27,8 +27,8 @@ class DouyinLocalDownloader:
 
     name = "douyin-local"
 
-    def __init__(self, cookies_file: Optional[str] = None):
-        self._ytdlp = YtDlpDownloader(cookies_file=cookies_file, name=self.name)
+    def __init__(self, cookies_file: Optional[str] = None, **ytdlp_kwargs):
+        self._ytdlp = YtDlpDownloader(cookies_file=cookies_file, name=self.name, **ytdlp_kwargs)
 
     def can_handle(self, url: str) -> bool:
         return is_douyin_url(url)

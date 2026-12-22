@@ -2,19 +2,83 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
+import shutil
 from pathlib import Path
 from typing import Optional
 
 from ..models import DownloadError, MediaItem, MediaResult, ProgressCallback
 
+logger = logging.getLogger(__name__)
+
 _THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+class YtDlpLogger:
+    """Forward yt-dlp messages to Python logging so warnings are not swallowed."""
+
+    def debug(self, msg: str) -> None:
+        # yt-dlp routes both debug and plain info output here ("[debug] " prefix for debug).
+        if msg.startswith("[debug] "):
+            logger.debug("yt-dlp: %s", msg)
+        else:
+            logger.info("yt-dlp: %s", msg)
+
+    def info(self, msg: str) -> None:
+        logger.info("yt-dlp: %s", msg)
+
+    def warning(self, msg: str) -> None:
+        logger.warning("yt-dlp: %s", msg)
+
+    def error(self, msg: str) -> None:
+        logger.error("yt-dlp: %s", msg)
+
+
+def build_js_runtimes(spec: Optional[str]) -> dict:
+    """Build yt-dlp `js_runtimes` dict ({name: {"path": ...}}).
+
+    spec: comma separated `name` or `name:/path`; empty -> auto-detect deno/node via PATH.
+    """
+    runtimes: dict[str, dict] = {}
+    if spec and spec.strip():
+        for part in spec.replace(";", ",").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            name, _, path = part.partition(":")
+            name = name.strip().lower()
+            path = path.strip()
+            if not path:
+                path = shutil.which(name) or ""
+            runtimes[name] = {"path": path} if path else {}
+        return runtimes
+    for name in ("deno", "node"):
+        path = shutil.which(name)
+        if path:
+            runtimes[name] = {"path": path}
+    return runtimes
 
 
 class YtDlpDownloader:
     name = "yt-dlp"
 
-    def __init__(self, cookies_file: Optional[str] = None, name: Optional[str] = None):
+    def __init__(
+        self,
+        cookies_file: Optional[str] = None,
+        name: Optional[str] = None,
+        js_runtimes: Optional[str] = None,
+        retries: int = 3,
+        fragment_retries: int = 5,
+    ):
         self.cookies_file = cookies_file
+        self.js_runtimes = build_js_runtimes(js_runtimes)
+        self.retries = retries
+        self.fragment_retries = fragment_retries
+        if not self.js_runtimes:
+            logger.warning(
+                "No JS runtime (deno/node) found; YouTube downloads may fail with 403. "
+                "Install deno or node, or set YTDLP_JS_RUNTIMES."
+            )
         if name:
             self.name = name
 
@@ -28,10 +92,17 @@ class YtDlpDownloader:
             "merge_output_format": "mp4",
             "noplaylist": True,
             "quiet": True,
-            "no_warnings": True,
+            "no_warnings": False,
+            "logger": YtDlpLogger(),
+            "retries": self.retries,
+            "fragment_retries": self.fragment_retries,
+            "extractor_retries": self.retries,
+            "socket_timeout": 30,
             "writethumbnail": True,
             "progress_hooks": [hook],
         }
+        if self.js_runtimes:
+            opts["js_runtimes"] = self.js_runtimes
         if self.cookies_file:
             opts["cookiefile"] = self.cookies_file
         return opts

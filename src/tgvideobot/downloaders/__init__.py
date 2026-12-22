@@ -20,6 +20,11 @@ def build_registry(s: Settings) -> DownloaderRegistry:
     reg = DownloaderRegistry()
     if s.DOUYIN_BACKEND == "api" and s.DOUYIN_API_URL:
         reg.register(DouyinApiDownloader(s.DOUYIN_API_URL))
-    reg.register(DouyinLocalDownloader(s.YTDLP_COOKIES_FILE))
-    reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE))
+    kw = dict(
+        js_runtimes=s.YTDLP_JS_RUNTIMES,
+        retries=s.YTDLP_RETRIES,
+        fragment_retries=s.YTDLP_FRAGMENT_RETRIES,
+    )
+    reg.register(DouyinLocalDownloader(s.YTDLP_COOKIES_FILE, **kw))
+    reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE, **kw))
     return reg
