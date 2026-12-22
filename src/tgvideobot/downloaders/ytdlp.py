@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from ..models import DownloadError, MediaItem, MediaResult, ProgressCallback
+from ..models import DownloadError, FileTooLargeError, MediaItem, MediaResult, ProgressCallback
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,34 @@ class YtDlpDownloader:
             opts["cookiefile"] = self.cookies_file
         return opts
 
+    @staticmethod
+    def _estimate_size(info: dict) -> Optional[float]:
+        """Best-effort total bytes from extract_info(download=False); None if unknown."""
+        entries = info.get("entries")
+        if entries:
+            sizes = [YtDlpDownloader._estimate_size(e) for e in entries if e]
+            return None if not sizes or any(s is None for s in sizes) else sum(sizes)
+        for key in ("filesize", "filesize_approx"):
+            if info.get(key):
+                return info[key]
+        fmts = info.get("requested_formats")
+        if fmts:
+            sizes = [f.get("filesize") or f.get("filesize_approx") for f in fmts]
+            if all(sizes):
+                return sum(sizes)
+        return None
+
+    def _precheck(self, url: str, out_dir: Path, hook, max_file_bytes: int) -> None:
+        import yt_dlp
+
+        with yt_dlp.YoutubeDL(self._build_opts(out_dir, hook)) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if not info:
+            return
+        est = self._estimate_size(info)
+        if est is not None and est > max_file_bytes:
+            raise FileTooLargeError(est, max_file_bytes, title=info.get("title"), is_estimate=True)
+
     def _run(self, url: str, out_dir: Path, hook) -> MediaResult:
         import yt_dlp
 
@@ -137,7 +165,11 @@ class YtDlpDownloader:
         return MediaResult(items=items, title=info.get("title"), source=self.name)
 
     async def download(
-        self, url: str, out_dir: Path, progress_cb: Optional[ProgressCallback] = None
+        self,
+        url: str,
+        out_dir: Path,
+        progress_cb: Optional[ProgressCallback] = None,
+        max_file_bytes: Optional[int] = None,
     ) -> MediaResult:
         loop = asyncio.get_running_loop()
 
@@ -149,8 +181,10 @@ class YtDlpDownloader:
                 asyncio.run_coroutine_threadsafe(res, loop)
 
         try:
+            if max_file_bytes:
+                await asyncio.to_thread(self._precheck, url, out_dir, hook, max_file_bytes)
             return await asyncio.to_thread(self._run, url, out_dir, hook)
-        except DownloadError:
+        except (DownloadError, FileTooLargeError):
             raise
         except Exception as e:
             raise DownloadError(f"yt-dlp failed: {e}") from e

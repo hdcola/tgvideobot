@@ -100,3 +100,30 @@ async def test_stats(tmp_path):
     s = p.get_stats()
     assert s["download_concurrency"] == 3 and s["upload_concurrency"] == 4
     assert s["active_downloads"] == 0
+
+
+async def test_oversize_after_download_skips_upload(tmp_path):
+    from tgvideobot.models import FileTooLargeError
+
+    class BigReg(Reg):
+        async def download(self, url, out_dir, progress_cb=None, max_file_bytes=None):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            p = out_dir / "v.mp4"
+            p.write_bytes(b"x" * 2048)
+            return MediaResult(items=[MediaItem(path=p)], source="fake")
+
+    errs, up = [], Up(0)
+
+    async def on_err(job, msg):
+        errs.append(msg)
+
+    p = Pipeline(BigReg(), up, tmp_path, on_error=on_err, max_upload_bytes=1024, large_file_hint="HINT")
+    await p.start()
+    p.submit(Job(url="a"))
+    for _ in range(100):
+        if errs:
+            break
+        await asyncio.sleep(0.02)
+    await p.stop()
+    assert up.n == 0 and list(tmp_path.iterdir()) == []
+    assert "视频实际大小" in errs[0] and "跳过上传" in errs[0] and errs[0].endswith("HINT")

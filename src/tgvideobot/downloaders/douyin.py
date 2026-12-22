@@ -34,12 +34,16 @@ class DouyinLocalDownloader:
         return is_douyin_url(url)
 
     async def download(
-        self, url: str, out_dir: Path, progress_cb: Optional[ProgressCallback] = None
+        self,
+        url: str,
+        out_dir: Path,
+        progress_cb: Optional[ProgressCallback] = None,
+        max_file_bytes: Optional[int] = None,
     ) -> MediaResult:
-        return await self._fetch(url, out_dir, progress_cb)
+        return await self._fetch(url, out_dir, progress_cb, max_file_bytes)
 
-    async def _fetch(self, url, out_dir, progress_cb) -> MediaResult:
-        return await self._ytdlp.download(url, out_dir, progress_cb)
+    async def _fetch(self, url, out_dir, progress_cb, max_file_bytes=None) -> MediaResult:
+        return await self._ytdlp.download(url, out_dir, progress_cb, max_file_bytes=max_file_bytes)
 
 
 class DouyinApiDownloader:
@@ -68,7 +72,11 @@ class DouyinApiDownloader:
         return self.enabled and bool(self.api_url) and is_douyin_url(url)
 
     async def download(
-        self, url: str, out_dir: Path, progress_cb: Optional[ProgressCallback] = None
+        self,
+        url: str,
+        out_dir: Path,
+        progress_cb: Optional[ProgressCallback] = None,
+        max_file_bytes: Optional[int] = None,
     ) -> MediaResult:
         out_dir.mkdir(parents=True, exist_ok=True)
         own = self._client is None

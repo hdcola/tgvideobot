@@ -35,3 +35,13 @@ def test_allowed_ids_and_overrides(monkeypatch):
 
 def test_json_list_ids(monkeypatch):
     assert mk(monkeypatch, ALLOWED_USER_IDS="[5,6]").ALLOWED_USER_IDS == [5, 6]
+
+
+def test_max_upload_defaults(monkeypatch):
+    s = mk(monkeypatch, BOT_TOKEN="t")
+    assert s.effective_max_upload_mb == 50 and s.effective_max_upload_bytes == 50 * 1024 * 1024
+    s = mk(monkeypatch, BOT_API_LOCAL_MODE="true")
+    assert s.effective_max_upload_mb == 2000
+    s = mk(monkeypatch, BOT_API_LOCAL_MODE="true", MAX_UPLOAD_SIZE_MB="100")
+    assert s.effective_max_upload_bytes == 100 * 1024 * 1024
+    assert mk(monkeypatch, MAX_UPLOAD_SIZE_MB="").effective_max_upload_mb == 50

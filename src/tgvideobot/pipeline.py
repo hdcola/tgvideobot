@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from .downloaders.base import DownloaderRegistry
-from .models import MediaResult
+from .models import FileTooLargeError, MediaResult
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ class Pipeline:
         max_queue_size: int = 100,
         cleanup_after_upload: bool = True,
         on_error: Optional[Notifier] = None,
+        max_upload_bytes: Optional[int] = None,
+        large_file_hint: str = "",
     ):
         self.registry = registry
         self.uploader = uploader
@@ -51,6 +53,8 @@ class Pipeline:
         self.max_queue_size = max_queue_size
         self.cleanup_after_upload = cleanup_after_upload
         self.on_error = on_error
+        self.max_upload_bytes = max_upload_bytes
+        self.large_file_hint = large_file_hint
         self._dq: asyncio.Queue = asyncio.Queue(maxsize=max_queue_size)
         self._uq: asyncio.Queue = asyncio.Queue(maxsize=max_queue_size)
         self._tasks: list[asyncio.Task] = []
@@ -100,20 +104,38 @@ class Pipeline:
         }
 
     async def _fail(self, job: Job, err: Exception) -> None:
-        log.error("Job %s failed: %s", job.id, err)
+        msg = str(err)
+        if isinstance(err, FileTooLargeError):
+            log.warning("Job %s skipped: %s", job.id, err)
+            if self.large_file_hint:
+                msg = f"{msg}\n{self.large_file_hint}"
+        else:
+            log.error("Job %s failed: %s", job.id, err)
         self._cleanup(job)
         if self.on_error:
             try:
-                await self.on_error(job, str(err))
+                await self.on_error(job, msg)
             except Exception:
                 log.exception("on_error callback failed")
+
+    def _check_sizes(self, result: MediaResult) -> None:
+        for item in result.items:
+            size = item.path.stat().st_size
+            if size > self.max_upload_bytes:
+                raise FileTooLargeError(size, self.max_upload_bytes, title=result.title)
 
     async def _download_worker(self) -> None:
         while True:
             job: Job = await self._dq.get()
             self.active_downloads += 1
             try:
-                result = await self.registry.download(job.url, self._job_dir(job))
+                if self.max_upload_bytes:
+                    result = await self.registry.download(
+                        job.url, self._job_dir(job), max_file_bytes=self.max_upload_bytes
+                    )
+                    self._check_sizes(result)
+                else:
+                    result = await self.registry.download(job.url, self._job_dir(job))
                 await self._uq.put((job, result))
             except asyncio.CancelledError:
                 self._cleanup(job)

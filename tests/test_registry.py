@@ -37,3 +37,18 @@ async def test_all_fail_and_no_match():
         await DownloaderRegistry([Fake("a", fail=True)]).download("u", Path("."))
     with pytest.raises(DownloadError):
         await DownloaderRegistry([Fake("a", match=False)]).download("u", Path("."))
+
+
+async def test_file_too_large_not_fallback():
+    from tgvideobot.models import FileTooLargeError
+
+    class Big(Fake):
+        async def download(self, url, out_dir, progress_cb=None, max_file_bytes=None):
+            self.calls += 1
+            raise FileTooLargeError(60 * 2**20, max_file_bytes, is_estimate=True)
+
+    a, b = Big("a"), Fake("b")
+    with pytest.raises(FileTooLargeError) as ei:
+        await DownloaderRegistry([a, b]).download("u", Path("."), max_file_bytes=50 * 2**20)
+    assert a.calls == 1 and b.calls == 0 and ei.value.is_estimate
+    assert "预计大小 60.0 MiB" in str(ei.value) and "50 MiB" in str(ei.value)

@@ -23,6 +23,10 @@ async def amain() -> None:
         max_queue_size=s.MAX_QUEUE_SIZE,
         cleanup_after_upload=s.CLEANUP_AFTER_UPLOAD,
         on_error=make_error_notifier(bot),
+        max_upload_bytes=s.effective_max_upload_bytes,
+        large_file_hint=(
+            "" if s.BOT_API_LOCAL_MODE else "如需下载大文件，请启用 Local Bot API Server。"
+        ),
     )
     dp = Dispatcher()
     dp.include_router(build_router(s, lambda: pipeline))

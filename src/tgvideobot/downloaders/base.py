@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
-from ..models import DownloadError, MediaResult, ProgressCallback
+from ..models import DownloadError, FileTooLargeError, MediaResult, ProgressCallback
 
 log = logging.getLogger(__name__)
 
@@ -16,7 +16,11 @@ class Downloader(Protocol):
     def can_handle(self, url: str) -> bool: ...
 
     async def download(
-        self, url: str, out_dir: Path, progress_cb: Optional[ProgressCallback] = None
+        self,
+        url: str,
+        out_dir: Path,
+        progress_cb: Optional[ProgressCallback] = None,
+        max_file_bytes: Optional[int] = None,
     ) -> MediaResult: ...
 
 
@@ -33,7 +37,11 @@ class DownloaderRegistry:
         return [d for d in self._downloaders if d.can_handle(url)]
 
     async def download(
-        self, url: str, out_dir: Path, progress_cb: Optional[ProgressCallback] = None
+        self,
+        url: str,
+        out_dir: Path,
+        progress_cb: Optional[ProgressCallback] = None,
+        max_file_bytes: Optional[int] = None,
     ) -> MediaResult:
         cands = self.candidates(url)
         if not cands:
@@ -41,7 +49,11 @@ class DownloaderRegistry:
         errors: list[str] = []
         for d in cands:
             try:
-                return await d.download(url, out_dir, progress_cb)
+                if max_file_bytes is None:
+                    return await d.download(url, out_dir, progress_cb)
+                return await d.download(url, out_dir, progress_cb, max_file_bytes=max_file_bytes)
+            except FileTooLargeError:
+                raise  # same video would be too large for every adapter
             except Exception as e:  # fall back to next adapter
                 log.warning("Downloader %s failed for %s: %s", d.name, url, e)
                 errors.append(f"{d.name}: {e}")

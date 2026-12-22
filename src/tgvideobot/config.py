@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     BOT_TOKEN: str = ""
     BOT_API_BASE_URL: Optional[str] = None
     BOT_API_LOCAL_MODE: bool = False
+    # Upload size cap in MB; None = 2000 with Local Bot API Server, else 50 (official API)
+    MAX_UPLOAD_SIZE_MB: Optional[float] = None
     ALLOWED_USER_IDS: Annotated[list[int], NoDecode] = []
     DOWNLOAD_DIR: Path = Path("./data/downloads")
     DOWNLOAD_CONCURRENCY: int = 2
@@ -42,10 +44,20 @@ class Settings(BaseSettings):
             return [int(x) for x in s.replace(";", ",").split(",") if x.strip()]
         return v
 
-    @field_validator("BOT_API_BASE_URL", "YTDLP_COOKIES_FILE", "YTDLP_JS_RUNTIMES", "DOUYIN_API_URL", mode="before")
+    @field_validator("BOT_API_BASE_URL", "YTDLP_COOKIES_FILE", "YTDLP_JS_RUNTIMES", "DOUYIN_API_URL", "MAX_UPLOAD_SIZE_MB", mode="before")
     @classmethod
     def _empty_to_none(cls, v):
         return None if isinstance(v, str) and not v.strip() else v
+
+    @property
+    def effective_max_upload_mb(self) -> float:
+        if self.MAX_UPLOAD_SIZE_MB is not None:
+            return self.MAX_UPLOAD_SIZE_MB
+        return 2000 if self.BOT_API_LOCAL_MODE else 50
+
+    @property
+    def effective_max_upload_bytes(self) -> int:
+        return int(self.effective_max_upload_mb * 1024 * 1024)
 
     def is_allowed(self, user_id: int | None) -> bool:
         return not self.ALLOWED_USER_IDS or (user_id in self.ALLOWED_USER_IDS)

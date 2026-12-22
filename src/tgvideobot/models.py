@@ -11,6 +11,32 @@ class DownloadError(Exception):
     """Raised by a downloader when it cannot fetch the media."""
 
 
+def format_size(n: float) -> str:
+    return f"{n / 1024 / 1024:.1f} MiB"
+
+
+class FileTooLargeError(Exception):
+    """Media exceeds the upload size limit (estimated before download or actual after)."""
+
+    def __init__(
+        self,
+        actual_bytes: float,
+        limit_bytes: float,
+        title: Optional[str] = None,
+        is_estimate: bool = False,
+    ):
+        self.actual_bytes = actual_bytes
+        self.limit_bytes = limit_bytes
+        self.title = title
+        self.is_estimate = is_estimate
+        limit = f"{limit_bytes / 1024 / 1024:g} MiB"
+        if is_estimate:
+            msg = f"视频预计大小 {format_size(actual_bytes)}，超过当前上限 {limit}，已跳过下载。"
+        else:
+            msg = f"视频实际大小 {format_size(actual_bytes)}，超过当前上限 {limit}，已清理临时文件并跳过上传。"
+        super().__init__(msg)
+
+
 @dataclass
 class MediaItem:
     path: Path
