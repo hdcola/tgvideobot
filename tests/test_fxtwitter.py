@@ -333,12 +333,12 @@ async def test_article_cover_and_image_failure(tmp_path):
 
 
 async def test_article_truncation(tmp_path):
-    from tgvideobot.downloaders.fxtwitter import MAX_ARTICLE_TEXT_CHARS, TRUNCATION_NOTICE
-    blocks = [_blk("unstyled", "p" * 1000) for _ in range(6)]
+    from tgvideobot.downloaders.fxtwitter import MAX_TOTAL_ARTICLE_CHARS, TRUNCATION_NOTICE
+    blocks = [_blk("unstyled", "p" * 1000) for _ in range(100)]
     r = await run(handler_for(_article_payload(blocks, [])), tmp_path)
     assert r.blocks[-1].text == TRUNCATION_NOTICE
-    assert sum(len(b.text) for b in r.blocks) <= MAX_ARTICLE_TEXT_CHARS
-    assert len(r.blocks) == 4
+    assert sum(len(b.text) for b in r.blocks) <= MAX_TOTAL_ARTICLE_CHARS
+    assert len(r.blocks) == 90
 
 
 async def test_article_ordered_message_and_normal_tweet_unchanged(tmp_path):
@@ -387,7 +387,16 @@ async def test_article_table_and_divider_blocks(tmp_path):
 
 
 async def test_article_table_truncation(tmp_path):
-    big = "| a | b |\n| - | - |\n" + "\n".join(f"| {'x'*50} | {i} |" for i in range(200))
+    big = "| a | b |\n| - | - |\n" + "\n".join(f"| {'x'*50} | {i} |" for i in range(2000))
     em = [{"key": "0", "value": {"type": "MARKDOWN", "data": {"markdown": big}}}]
     r = await run(handler_for(_article_payload([_blk("unstyled", "p"), _blk("atomic", " ", [0])], em)), tmp_path)
     assert [b.kind for b in r.blocks] == ["paragraph", "paragraph"]  # table dropped + notice
+
+
+async def test_long_x_article_single_message_with_late_photo(tmp_path):
+    """~6.3k chars + an image after char 3500 stays in ONE RichMessage."""
+    from tgvideobot.bot import build_ordered_rich_messages
+    blocks = [_blk("unstyled", "z" * 900) for _ in range(7)]
+    r = await run(handler_for(_article_payload(blocks, [])), tmp_path)
+    assert sum(len(b.text or "") for b in r.blocks) > 6000
+    assert len(build_ordered_rich_messages(r)) == 1

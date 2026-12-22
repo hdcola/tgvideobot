@@ -33,7 +33,9 @@ _BLOCK = {
 }
 _SKIP = {"script", "style"}
 _HEADINGS = {"h1", "h2", "h3", "h4"}
-MAX_ARTICLE_TEXT_CHARS = 3500
+MAX_ARTICLE_TEXT_CHARS = 30000  # per-RichMessage budget (see bot.split_article_blocks)
+MAX_ARTICLE_PARTS = 3
+MAX_TOTAL_ARTICLE_CHARS = MAX_ARTICLE_TEXT_CHARS * MAX_ARTICLE_PARTS
 TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
 _CAPTURE_IDS = {"js_content", "activity-name", "js_name"}
 
@@ -383,7 +385,7 @@ class WechatArticleDownloader:
     async def _build_blocks(self, client, raw, out_dir: Path, items: list[MediaItem]) -> list[ContentBlock]:
         """Ordered blocks; photos are downloaded lazily (cap MAX_PHOTOS), text is truncated on block boundaries."""
         blocks: list[ContentBlock] = []
-        budget = MAX_ARTICLE_TEXT_CHARS - len(TRUNCATION_NOTICE)
+        budget = MAX_TOTAL_ARTICLE_CHARS - len(TRUNCATION_NOTICE)
         used = 0
         seen: set[str] = set()
         truncated = False

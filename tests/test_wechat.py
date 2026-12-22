@@ -6,7 +6,7 @@ import pytest
 from aiogram.types import InputRichBlockCollage, InputRichBlockDetails, InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockSectionHeading
 
 from tgvideobot.bot import (
-    MAX_ARTICLE_TEXT_CHARS,
+    HTML_FALLBACK_TEXT_CHARS,
     build_ordered_rich_message,
     send_ordered_article,
     build_rich_photo_message,
@@ -14,7 +14,7 @@ from tgvideobot.bot import (
 )
 from tgvideobot.config import Settings
 from tgvideobot.downloaders import WechatArticleDownloader, build_registry
-from tgvideobot.downloaders.wechat import USER_AGENT, is_wechat_url
+from tgvideobot.downloaders.wechat import MAX_TOTAL_ARTICLE_CHARS, USER_AGENT, is_wechat_url
 from tgvideobot.models import ContentBlock, DownloadError, MediaItem, MediaResult
 
 URL = "https://mp.weixin.qq.com/s/AbCdEf123"
@@ -186,7 +186,7 @@ def test_long_text_truncated_html():
     out = build_text_html(_long_result(10000))
     assert "全文请点下方原帖查看" in out
     assert len(out) < 4096
-    assert "字" * (MAX_ARTICLE_TEXT_CHARS + 1) not in out
+    assert "字" * (HTML_FALLBACK_TEXT_CHARS + 1) not in out
 
 
 def test_title_in_html_and_not_duplicated_for_tweets():
@@ -209,7 +209,7 @@ def test_rich_message_with_title(tmp_path):
     assert blocks[1].text.text == "长文标题"
     quote = blocks[3]
     assert "全文请点下方原帖查看" in quote.blocks[0].text
-    assert len(quote.blocks[0].text) <= MAX_ARTICLE_TEXT_CHARS + 20
+    assert len(quote.blocks[0].text) <= HTML_FALLBACK_TEXT_CHARS + 20
 
 
 # ---- ordered blocks ----
@@ -257,14 +257,14 @@ async def test_blocks_photo_index_after_failure(tmp_path):
 
 
 async def test_blocks_truncation_on_boundary(tmp_path):
-    paras = "".join(f"<p>{'字' * 1000}</p>" for _ in range(5))
+    paras = "".join(f"<p>{'字' * 1000}</p>" for _ in range(100))
     h = _inline_page(f"<p>头</p>{_img(0)}{paras}{_img(1)}")
     r = await run(mk_handler(h), tmp_path)
     assert r.blocks[1].kind == "photo"
     assert r.blocks[-1].text.endswith("全文请点下方原帖查看）")
     assert all(b.kind != "photo" for b in r.blocks[2:])
     assert all(len(b.text) in (1000, len(r.blocks[-1].text)) for b in r.blocks[2:])
-    assert len(r.text) <= MAX_ARTICLE_TEXT_CHARS
+    assert sum(len(b.text or '') for b in r.blocks) <= MAX_TOTAL_ARTICLE_CHARS
 
 
 def test_ordered_rich_message(tmp_path):
@@ -363,4 +363,68 @@ async def test_details_failure_falls_back_to_expanded(tmp_path):
 async def test_both_ordered_attempts_fail(tmp_path):
     bot = _FakeBot(5)
     assert await send_ordered_article(bot, _Job(), _mk_article(tmp_path, True)) is False
+    assert len(bot.sent) == 2
+
+
+# ---- multi-message splitting (30000 chars per RichMessage) ----
+
+from tgvideobot.bot import MAX_ARTICLE_PARTS, build_ordered_rich_messages, split_article_blocks  # noqa: E402
+from tgvideobot.downloaders.wechat import TRUNCATION_NOTICE  # noqa: E402
+from aiogram.types import InputRichBlockTable  # noqa: E402
+
+
+def _para_result(n_paras, size=1000, tmp_path=None, with_table=False):
+    blocks = [ContentBlock(kind="paragraph", text=f"{i}" + "字" * (size - 1)) for i in range(n_paras)]
+    if with_table:
+        blocks.insert(2, ContentBlock(kind="table", rows=[["a", "b"], ["1", "2"]]))
+    return MediaResult(title="长文", author="号", source_url=URL, text="x", blocks=blocks)
+
+
+def test_6338_chars_single_message():
+    res = _para_result(7, 906, with_table=True)  # ~6.3k chars
+    msgs = build_ordered_rich_messages(res)
+    assert len(msgs) == 1
+    bl = msgs[0].blocks
+    assert bl[0].text.text == "长文" and "(1/" not in bl[0].text.text
+    d = next(b for b in bl if isinstance(b, InputRichBlockDetails))
+    assert d.summary == "展开全文"
+    assert any(isinstance(b, InputRichBlockTable) for b in d.blocks)
+    assert bl[-1].text.url == URL
+
+
+def test_split_over_limit_into_parts_without_cutting_table():
+    res = _para_result(35, 1000, with_table=True)  # 35k chars -> 2 parts
+    parts = split_article_blocks(res.blocks)
+    assert len(parts) == 2
+    assert sum(1 for p in parts for b in p if b.kind == "table") == 1
+    msgs = build_ordered_rich_messages(res)
+    assert len(msgs) == 2
+    first, last = msgs[0].blocks, msgs[1].blocks
+    assert first[0].text.text == "长文 (1/2)"
+    d1 = next(b for b in first if isinstance(b, InputRichBlockDetails))
+    assert d1.summary == "展开全文 (1/2)" and d1.is_open is False
+    assert not any(getattr(b, "text", None) is not None and getattr(b.text, "url", None) == URL for b in first)
+    d2 = next(b for b in last if isinstance(b, InputRichBlockDetails))
+    assert d2.summary == "展开第 2/2 部分" and d2.is_open is False
+    assert last[-1].text.url == URL
+
+
+def test_over_max_parts_truncated_with_notice():
+    res = _para_result(100, 1000)  # 100k chars
+    msgs = build_ordered_rich_messages(res)
+    assert len(msgs) == MAX_ARTICLE_PARTS
+    assert msgs[-1].blocks[-2].text == TRUNCATION_NOTICE
+    assert msgs[-1].blocks[-1].text.url == URL
+
+
+def test_single_huge_paragraph_split_safely():
+    blk = ContentBlock(kind="paragraph", text="字" * 70000)
+    parts = split_article_blocks([blk])
+    assert len(parts) == 3 and all(len(p) == 1 and len(p[0].text) <= 30000 for p in parts)
+    assert sum(len(p[0].text) for p in parts) == 70000
+
+
+async def test_send_multi_parts_in_order():
+    bot = _FakeBot(0)
+    assert await send_ordered_article(bot, _Job(), _para_result(35, 1000)) is True
     assert len(bot.sent) == 2

@@ -25,7 +25,9 @@ _STATUS_RE = re.compile(r"^/(?:(?P<user>[^/]+)|i(?:/web)?)/status(?:es)?/(?P<id>
 API_BASE = "https://api.fxtwitter.com"
 _RETRIES = 3
 MAX_ARTICLE_PHOTOS = 10
-MAX_ARTICLE_TEXT_CHARS = 3500
+MAX_ARTICLE_TEXT_CHARS = 30000  # per-RichMessage budget (see bot.split_article_blocks)
+MAX_ARTICLE_PARTS = 3
+MAX_TOTAL_ARTICLE_CHARS = MAX_ARTICLE_TEXT_CHARS * MAX_ARTICLE_PARTS
 TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
 DIVIDER_TEXT = "———"
 _TABLE_SEP_CELL = re.compile(r"^:?-{1,}:?$")
@@ -250,7 +252,7 @@ class FxTwitterDownloader:
         items: list[MediaItem] = []
         blocks: list[ContentBlock] = []
         texts: list[str] = []
-        budget = MAX_ARTICLE_TEXT_CHARS - len(TRUNCATION_NOTICE)
+        budget = MAX_TOTAL_ARTICLE_CHARS - len(TRUNCATION_NOTICE)
         used = 0
         truncated = False
 

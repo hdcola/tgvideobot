@@ -30,7 +30,7 @@ from aiogram.types import (
 )
 
 from .config import Settings
-from .models import MediaResult
+from .models import ContentBlock, MediaResult
 from .pipeline import Job, Pipeline, QueueFullError
 from .urls import extract_urls, filter_supported_urls
 
@@ -204,7 +204,8 @@ def build_router(s: Settings, pipeline_getter) -> Router:
 ALBUM_SIZE = 10
 TEXT_LIMIT = 4096
 COLLAPSE_TEXT_THRESHOLD = 200  # body longer than this is quoted collapsed
-MAX_ARTICLE_TEXT_CHARS = 3500  # keep long articles well under Telegram's message limit
+MAX_ARTICLE_TEXT_CHARS = 30000  # per RichMessage budget (sendRichMessage allows 32,768 chars)
+HTML_FALLBACK_TEXT_CHARS = 3500  # legacy HTML send_message path is capped at 4,096 chars
 TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
 
 
@@ -220,9 +221,9 @@ def _article_title(result: MediaResult) -> str:
 
 
 def _clip_article_text(body: str) -> str:
-    if len(body) <= MAX_ARTICLE_TEXT_CHARS:
+    if len(body) <= HTML_FALLBACK_TEXT_CHARS:
         return body
-    return body[:MAX_ARTICLE_TEXT_CHARS].rstrip() + TRUNCATION_NOTICE
+    return body[:HTML_FALLBACK_TEXT_CHARS].rstrip() + TRUNCATION_NOTICE
 
 
 def build_text_html(result: MediaResult, *, expandable: Optional[bool] = None, limit: int = TEXT_LIMIT) -> str:
@@ -305,90 +306,211 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
 
 ORDERED_PREVIEW_BLOCKS = 2
 DETAILS_SUMMARY = "展开全文"
+MAX_ARTICLE_PARTS = 3
+MAX_TOTAL_ARTICLE_CHARS = MAX_ARTICLE_TEXT_CHARS * MAX_ARTICLE_PARTS
 
 
-def build_ordered_rich_message(result: MediaResult, *, collapse: bool = True) -> InputRichMessage:
-    """One rich message laid out in original article order (text and inline photos interleaved).
+def _block_chars(b: ContentBlock) -> int:
+    if b.kind == "table":
+        return sum(len(c) for r in (b.rows or []) for c in r)
+    if b.kind in ("photo", "divider"):
+        return 0
+    return len(b.text or "")
 
-    Long articles (> COLLAPSE_TEXT_THRESHOLD chars, more than 2 content blocks) show the title,
-    author and the first 2 content blocks; the rest goes into a collapsed Details block. The
-    source link always stays outside the Details."""
-    head: list = []
-    title = _article_title(result)
-    if title:
-        head.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
-    if result.author:
-        name = RichTextBold(text=result.author)
-        if result.author_url:
-            name = RichTextUrl(text=name, url=result.author_url)
-        head.append(InputRichBlockParagraph(text=name))
-    content: list = []
-    text_len = 0
+
+def _valid_blocks(result: MediaResult) -> list[ContentBlock]:
+    out = []
     for b in result.blocks:
         if b.kind == "photo":
             if b.photo_index is None or not (0 <= b.photo_index < len(result.items)):
                 continue
-            content.append(
-                InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(result.items[b.photo_index].path)))
-            )
-        elif b.kind == "divider":
-            content.append(InputRichBlockDivider())
         elif b.kind == "table":
             if not b.rows:
                 continue
-            text_len += sum(len(c) for r in b.rows for c in r)
-            content.append(
-                InputRichBlockTable(
-                    cells=[
-                        [
-                            RichBlockTableCell(
-                                align="left", valign="middle", text=c or None, is_header=(ri == 0)
-                            )
-                            for c in row
-                        ]
-                        for ri, row in enumerate(b.rows)
-                    ],
-                    is_bordered=True,
-                    is_striped=True,
-                    is_compact=True,
-                )
-            )
-        elif b.text:
-            text_len += len(b.text)
-            if b.kind == "heading":
-                content.append(InputRichBlockSectionHeading(text=b.text, size=2))
+        elif b.kind != "divider" and not b.text:
+            continue
+        out.append(b)
+    return out
+
+
+def _split_long_text(text: str, max_chars: int) -> list[str]:
+    """Cut an over-long text into pieces <= max_chars, preferring newline / sentence ends."""
+    pieces = []
+    rest = text
+    while len(rest) > max_chars:
+        window = rest[:max_chars]
+        cut = max(window.rfind(ch) for ch in ("\n", "。", "！", "？", ". ", "；"))
+        cut = cut + 1 if cut >= max_chars // 2 else max_chars
+        pieces.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip()
+    if rest:
+        pieces.append(rest)
+    return [p for p in pieces if p]
+
+
+def split_article_blocks(
+    blocks: list[ContentBlock], max_chars: int = MAX_ARTICLE_TEXT_CHARS, max_parts: int = MAX_ARTICLE_PARTS
+) -> list[list[ContentBlock]]:
+    """Group blocks into parts of <= max_chars text each, cutting only on block boundaries
+    (tables are never split; a single paragraph longer than max_chars is cut by characters).
+    At most max_parts parts are returned; anything beyond is dropped."""
+    parts: list[list[ContentBlock]] = []
+    cur: list[ContentBlock] = []
+    used = 0
+    for b in blocks:
+        units = [b]
+        if b.kind in ("paragraph", "heading") and len(b.text or "") > max_chars:
+            units = [ContentBlock(kind=b.kind, text=t) for t in _split_long_text(b.text, max_chars)]
+        for u in units:
+            n = _block_chars(u)
+            if cur and used + n > max_chars:
+                parts.append(cur)
+                cur, used = [], 0
+            cur.append(u)
+            used += n
+    if cur:
+        parts.append(cur)
+    return parts[:max_parts]
+
+
+def _to_rich_block(b: ContentBlock, result: MediaResult):
+    if b.kind == "photo":
+        return InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(result.items[b.photo_index].path)))
+    if b.kind == "divider":
+        return InputRichBlockDivider()
+    if b.kind == "table":
+        return InputRichBlockTable(
+            cells=[
+                [
+                    RichBlockTableCell(align="left", valign="middle", text=c or None, is_header=(ri == 0))
+                    for c in row
+                ]
+                for ri, row in enumerate(b.rows)
+            ],
+            is_bordered=True,
+            is_striped=True,
+            is_compact=True,
+        )
+    if b.kind == "heading":
+        return InputRichBlockSectionHeading(text=b.text, size=2)
+    return InputRichBlockParagraph(text=b.text)
+
+
+def _author_block(result: MediaResult):
+    if not result.author:
+        return None
+    name = RichTextBold(text=result.author)
+    if result.author_url:
+        name = RichTextUrl(text=name, url=result.author_url)
+    return InputRichBlockParagraph(text=name)
+
+
+def _source_block(result: MediaResult):
+    if not result.source_url:
+        return None
+    return InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url))
+
+
+def build_ordered_rich_messages(result: MediaResult, *, collapse: bool = True) -> list[InputRichMessage]:
+    """The ordered article as one rich message, or several (<= MAX_ARTICLE_PARTS) when its text
+    exceeds MAX_ARTICLE_TEXT_CHARS. Every message cuts on block boundaries."""
+    valid = _valid_blocks(result)
+    chunks = split_article_blocks(valid) or [[]]
+    n = len(chunks)
+    title = _article_title(result)
+    author = _author_block(result)
+    source = _source_block(result)
+
+    if n == 1:
+        head: list = []
+        if title:
+            head.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
+        if author:
+            head.append(author)
+        content = [_to_rich_block(b, result) for b in chunks[0]]
+        text_len = sum(_block_chars(b) for b in chunks[0])
+        foot = [source] if source else []
+        if collapse and text_len > COLLAPSE_TEXT_THRESHOLD and len(content) > ORDERED_PREVIEW_BLOCKS:
+            content = content[:ORDERED_PREVIEW_BLOCKS] + [
+                InputRichBlockDetails(summary=DETAILS_SUMMARY, blocks=content[ORDERED_PREVIEW_BLOCKS:], is_open=False)
+            ]
+        return [InputRichMessage(blocks=head + content + foot)]
+
+    dropped = sum(len(c) for c in chunks) < len(valid)
+    msgs: list[InputRichMessage] = []
+    for k, chunk in enumerate(chunks, 1):
+        label = f"{title} ({k}/{n})" if title else f"({k}/{n})"
+        content = [_to_rich_block(b, result) for b in chunk]
+        out: list = []
+        if k == 1:
+            out.append(InputRichBlockParagraph(text=RichTextBold(text=label)))
+            if author:
+                out.append(author)
+            if collapse:
+                out += content[:ORDERED_PREVIEW_BLOCKS]
+                rest = content[ORDERED_PREVIEW_BLOCKS:]
+                if rest:
+                    out.append(InputRichBlockDetails(summary=f"{DETAILS_SUMMARY} ({k}/{n})", blocks=rest, is_open=False))
             else:
-                content.append(InputRichBlockParagraph(text=b.text))
-    foot: list = []
-    if result.source_url:
-        foot.append(InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url)))
-    if collapse and text_len > COLLAPSE_TEXT_THRESHOLD and len(content) > ORDERED_PREVIEW_BLOCKS:
-        preview = content[:ORDERED_PREVIEW_BLOCKS]
-        rest = content[ORDERED_PREVIEW_BLOCKS:]
-        content = preview + [InputRichBlockDetails(summary=DETAILS_SUMMARY, blocks=rest, is_open=False)]
-    return InputRichMessage(blocks=head + content + foot)
+                out += content
+        else:
+            out.append(InputRichBlockParagraph(text=RichTextBold(text=f"续 · {label}")))
+            if collapse:
+                out.append(InputRichBlockDetails(summary=f"展开第 {k}/{n} 部分", blocks=content, is_open=False))
+            else:
+                out += content
+        if k == n:
+            if dropped and not (chunk and chunk[-1].kind == "paragraph" and chunk[-1].text == TRUNCATION_NOTICE):
+                out.append(InputRichBlockParagraph(text=TRUNCATION_NOTICE))
+            if source:
+                out.append(source)
+        msgs.append(InputRichMessage(blocks=out))
+    return msgs
+
+
+def build_ordered_rich_message(result: MediaResult, *, collapse: bool = True) -> InputRichMessage:
+    """First (usually only) rich message of the ordered article; see build_ordered_rich_messages."""
+    return build_ordered_rich_messages(result, collapse=collapse)[0]
 
 
 async def send_ordered_article(bot: Bot, job: Job, result: MediaResult) -> bool:
-    """Try the ordered single-bubble article (collapsed, then fully expanded). True on success."""
-    collapsed = build_ordered_rich_message(result)
-    attempts = []
-    if any(isinstance(b, InputRichBlockDetails) for b in collapsed.blocks):
-        attempts.append(("with Details", collapsed))
-    attempts.append(("expanded", None))
-    for label, msg in attempts:
-        try:
-            await bot.send_rich_message(
-                chat_id=job.chat_id,
-                rich_message=msg or build_ordered_rich_message(result, collapse=False),
-                reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
-                **_thread_kwargs(job.message_thread_id),
-            )
-            return True
-        except Exception as e:
-            nxt = "full-expanded ordered article" if label == "with Details" else "photos + text"
-            log.warning("ordered send_rich_message (%s) failed (job %s), falling back to %s: %s", label, job.id, nxt, e)
-    return False
+    """Send the ordered article as 1..N rich messages (collapsed, then fully expanded per message).
+    True once the first message is out; False if it could not be sent at all."""
+    collapsed = build_ordered_rich_messages(result)
+    expanded = None
+    sent_any = False
+    for idx, cmsg in enumerate(collapsed):
+        attempts = []
+        if any(isinstance(b, InputRichBlockDetails) for b in cmsg.blocks):
+            attempts.append(("with Details", cmsg))
+        attempts.append(("expanded", None))
+        ok = False
+        for label, msg in attempts:
+            if msg is None:
+                if expanded is None:
+                    expanded = build_ordered_rich_messages(result, collapse=False)
+                msg = expanded[idx]
+            try:
+                await bot.send_rich_message(
+                    chat_id=job.chat_id,
+                    rich_message=msg,
+                    reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+                    **_thread_kwargs(job.message_thread_id),
+                )
+                ok = True
+                break
+            except Exception as e:
+                nxt = "full-expanded ordered article" if label == "with Details" else "photos + text"
+                log.warning(
+                    "ordered send_rich_message part %d/%d (%s) failed (job %s), falling back to %s: %s",
+                    idx + 1, len(collapsed), label, job.id, nxt, e,
+                )
+        if not ok:
+            if not sent_any:
+                return False
+            continue
+        sent_any = True
+    return sent_any
 
 
 async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos) -> bool:
