@@ -1,6 +1,6 @@
 # TGVideoBot
 
-Telegram bot (Python + aiogram 3): send a Douyin / YouTube / X / Xiaohongshu / Facebook / … link (including messy share text) and the bot downloads the video and uploads it back to the chat.
+Telegram bot (Python + aiogram 3): send a Douyin / YouTube / X / Xiaohongshu / Facebook / Instagram / … link (including messy share text) and the bot downloads the video and uploads it back to the chat.
 
 > 📘 **部署与完整配置说明（中文）：[docs/DEPLOY.md](docs/DEPLOY.md)**
 
