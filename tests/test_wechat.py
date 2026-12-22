@@ -100,6 +100,36 @@ async def test_script_var_title_and_nickname(tmp_path):
     assert (r.title, r.author) == ("JS 标题", "JS 号")
 
 
+async def test_js_template_body_decodes_hex_escapes_and_strips_tags(tmp_path):
+    html = r"""<html><head><meta property="og:image" content="https://mmbiz.qpic.cn/c/0?wx_fmt=png"/></head><body>
+<script>
+window.msg_title = window.title = '标题X' || '';
+var d = {
+  user_name: 'gh_abc123',
+  nick_name: '杨祥博士',
+  author: '',
+  content_noencode: '第一段\x0a\x0a第二段 \x26lt;a class=\x26quot;wx_topic_link\x26quot; topic-id=\x26quot;x1\x26quot;\x26gt;#话题\x26lt;\/a\x26gt; 结尾\u3002',
+};
+</script></body></html>"""
+    r = await run(mk_handler(html), tmp_path)
+    assert r.author == "杨祥博士"
+    assert r.title == "标题X"
+    assert "\\x" not in r.text and "<" not in r.text and "&lt;" not in r.text and "wx_topic_link" not in r.text
+    assert r.text == "第一段\n第二段 #话题 结尾。"
+
+
+async def test_og_description_with_literal_escapes_cleaned(tmp_path):
+    html = r"""<html><head><meta property="og:description" content="甲\x0a\x0a乙"/></head><body></body></html>"""
+    r = await run(mk_handler(html), tmp_path)
+    assert r.text == "甲\n乙"
+
+
+async def test_author_from_user_name_fallback(tmp_path):
+    html = """<html><body><script>var o = {user_name: 'gh_x'};</script><div id="js_content"><p>a</p></div></body></html>"""
+    r = await run(mk_handler(html), tmp_path)
+    assert r.author == "gh_x"
+
+
 async def test_image_cap_10(tmp_path):
     calls = []
     r = await run(mk_handler(page(imgs=15), calls), tmp_path)

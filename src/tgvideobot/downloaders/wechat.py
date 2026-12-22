@@ -128,12 +128,97 @@ def _clean(s: Optional[str]) -> str:
     return htmllib.unescape(s or "").strip()
 
 
+_JS_ESC = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(.))", re.S)
+_JS_SIMPLE = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+
+
+def _js_unescape(v: str) -> str:
+    """Decode JS string escapes: \\xHH, \\uHHHH, \\/, \\n, \\' etc."""
+
+    def rep(m: re.Match) -> str:
+        if m.group(1):
+            return chr(int(m.group(1), 16))
+        if m.group(2):
+            return chr(int(m.group(2), 16))
+        c = m.group(3)
+        return _JS_SIMPLE.get(c, c)
+
+    return _JS_ESC.sub(rep, v)
+
+
+class _TagStripper(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs) -> None:
+        if tag in _SKIP:
+            self.skip += 1
+        elif tag in _BLOCK:
+            self.parts.append("\n")
+
+    def handle_startendtag(self, tag, attrs) -> None:
+        if tag in _BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag) -> None:
+        if tag in _SKIP and self.skip:
+            self.skip -= 1
+        elif tag in _BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data) -> None:
+        if not self.skip:
+            self.parts.append(data)
+
+
+def _html_to_text(s: str) -> str:
+    """Decode JS escapes and entities (repeatedly, for double-escaped HTML), then strip all tags."""
+    s = _js_unescape(s)
+    for _ in range(3):
+        u = htmllib.unescape(s)
+        if u == s:
+            break
+        s = u
+    if "<" in s:
+        st = _TagStripper()
+        try:
+            st.feed(s)
+            st.close()
+            s = "".join(st.parts)
+        except Exception as e:
+            log.warning("wechat tag strip issue: %s", e)
+            s = re.sub(r"<[^>]*>", "", s)
+    return _normalize_text(s)
+
+
 def _js_var(page: str, name: str) -> str:
     m = re.search(r"var\s+" + re.escape(name) + r"\s*=\s*(?:htmlDecode\()?(['\"])(.*?)(?<!\\)\1", page, re.S)
     if not m:
         return ""
-    v = m.group(2).replace("\\x26", "&").replace("\\x3c", "<").replace("\\x3e", ">").replace("\\'", "'").replace('\\"', '"')
-    return _clean(v)
+    return _clean(_js_unescape(m.group(2)))
+
+
+def _js_title_chain(page: str) -> str:
+    m = re.search(r"msg_title\s*=\s*(?:window\.)?title\s*=\s*(['\"])((?:\\.|(?!\1).)*?)\1", page, re.S)
+    return _clean(_js_unescape(m.group(2))) if m else ""
+
+
+def _js_prop(page: str, name: str) -> str:
+    """Value of a quoted JS object property like `nick_name: '...'` (non-empty first match)."""
+    for m in re.finditer(r"(?<![\w$])['\"]?" + re.escape(name) + r"['\"]?\s*[:=]\s*(['\"])((?:\\.|(?!\1).)*?)\1", page, re.S):
+        v = _clean(_js_unescape(m.group(2)))
+        if v:
+            return v
+    return ""
+
+
+def _js_prop_raw(page: str, name: str) -> str:
+    for m in re.finditer(r"(?<![\w$])['\"]?" + re.escape(name) + r"['\"]?\s*[:=]\s*(['\"])((?:\\.|(?!\1).)*?)\1", page, re.S):
+        if m.group(2).strip():
+            return m.group(2)
+    return ""
 
 
 def _guess_ext(url: str, content_type: str = "") -> str:
@@ -167,9 +252,24 @@ def parse_article(page: str) -> dict:
         p.close()
     except Exception as e:  # malformed HTML must not crash the bot
         log.warning("wechat html parse issue: %s", e)
-    title = _clean(p.meta.get("og:title")) or p.text_of("activity-name") or _js_var(page, "msg_title")
-    author = p.text_of("js_name") or _js_var(page, "nickname") or _clean(p.meta.get("author"))
-    body = p.text_of("js_content") or _clean(p.meta.get("og:description"))
+    title = _clean(p.meta.get("og:title")) or p.text_of("activity-name") or _js_var(page, "msg_title") or _js_title_chain(page)
+    author = (
+        p.text_of("js_name")
+        or _clean(p.meta.get("author"))
+        or _clean(p.meta.get("og:article:author"))
+        or _js_var(page, "nickname")
+        or _js_var(page, "nick_name")
+        or _js_var(page, "brand_name")
+        or _js_prop(page, "nick_name")
+        or _js_prop(page, "nickname")
+        or _js_prop(page, "brand_name")
+        or _js_prop(page, "user_name")
+    )
+    body = (
+        p.text_of("js_content")
+        or _html_to_text(_js_prop_raw(page, "content_noencode"))
+        or _html_to_text(p.meta.get("og:description") or "")
+    )
     images: list[str] = []
     for u in p.images:
         if u not in images:
