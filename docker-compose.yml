@@ -23,13 +23,17 @@ services:
   #     - tgdata:/var/lib/telegram-bot-api
   #   restart: unless-stopped
 
-  # --- Future (plan 3): standalone Douyin parsing API sidecar ---
-  # Set in .env: DOUYIN_BACKEND=api, DOUYIN_API_URL=http://douyin-api:8000
-  # douyin-api:
-  #   image: your/douyin-api:latest
-  #   volumes:
-  #     - ./data:/app/data
-  #   restart: unless-stopped
+  # --- Plan 3: Douyin parsing sidecar (Evil0ctal/Douyin_TikTok_Download_API v5 "dtk") ---
+  # NOT defined here: dtk is a multi-service stack (api + worker + postgres + redis, plus the
+  # `browser` profile so it can mint guest identities itself -> no manual Douyin cookie needed).
+  # Run it from its own checkout, bound to loopback, e.g.:
+  #   git clone https://github.com/Evil0ctal/Douyin_TikTok_Download_API && cd Douyin_TikTok_Download_API
+  #   (write .env per docker/README.md, add DTK_BROWSER_RPC_URL=http://browser-rpc:9000)
+  #   COMPOSE_ENV_FILES=.env docker compose -p dtk -f docker/compose.yml --profile browser up -d --build
+  #   -> open http://127.0.0.1:8000/setup?token=<from api logs>, create admin, then create an
+  #      API key with scope `douyin:read` (console > API keys).
+  # Then in this bot's .env: DOUYIN_BACKEND=api, DOUYIN_API_URL=http://host.docker.internal:8000
+  # (or put the bot on the same docker network and use http://api:8000), DOUYIN_API_KEY=dtk_...
 
 # volumes:
 #   tgdata:

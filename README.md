@@ -2,6 +2,8 @@
 
 Telegram bot (Python + aiogram 3): send a Douyin / YouTube / … link (including messy share text) and the bot downloads the video and uploads it back to the chat.
 
+> 📘 **部署与完整配置说明（中文）：[docs/DEPLOY.md](docs/DEPLOY.md)**
+
 ## Architecture (plan 2, with a seam for plan 3)
 
 ```
@@ -37,9 +39,13 @@ python -m tgvideobot.main
 | `UPLOAD_CONCURRENCY` | `2` | Upload workers |
 | `MAX_QUEUE_SIZE` | `100` | Download queue bound; extra links are rejected |
 | `CLEANUP_AFTER_UPLOAD` | `true` | Delete job dir after upload (also on failure) |
+| `MAX_UPLOAD_SIZE_MB` | auto (50 / 2000 local) | Skip videos larger than this |
 | `YTDLP_COOKIES_FILE` | – | Netscape cookies file for yt-dlp |
-| `DOUYIN_BACKEND` | `local` | `local` or `api` |
+| `YTDLP_JS_RUNTIMES` | auto | JS runtime for yt-dlp (`deno`/`node`) |
+| `YTDLP_RETRIES` / `YTDLP_FRAGMENT_RETRIES` | `3` / `5` | yt-dlp retries |
+| `DOUYIN_BACKEND` | `local` | `local`: Douyin local (mobile share page parser) → yt-dlp. `api`: v5 sidecar → local → yt-dlp |
 | `DOUYIN_API_URL` | – | Douyin parsing sidecar base URL |
+| `DOUYIN_API_KEY` | – | Sidecar API key (`X-API-Key`, scope `douyin:read`) |
 
 ## Large files: Local Bot API Server
 
@@ -47,15 +53,16 @@ Official API limits uploads to 50MB. Run `telegram-bot-api` (see commented block
 
 ## Upgrading from plan 2 to plan 3 (Douyin sidecar)
 
-1. Run a standalone Douyin parsing API container (see commented `douyin-api` in `docker-compose.yml`), sharing a volume if desired.
-2. Set `DOUYIN_BACKEND=api` and `DOUYIN_API_URL=http://douyin-api:8000`.
-3. The sidecar must expose `GET /parse?url=<share url>` returning JSON `{"video_url", "title", "cover", "duration", "width", "height", "id"}`. The bot streams `video_url` into the job dir. If the sidecar fails, the registry falls back to local Douyin → yt-dlp automatically.
+1. Run the [Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API) v5 stack (api, worker, postgres, redis, plus `--profile browser`; see the comment in `docker-compose.yml`). With the browser profile it mints guest identities itself, so **no manual Douyin cookie is needed**. (The old v4 image `V4.1.2` is not usable out of the box: its baked-in cookie is expired and Douyin returns 403 until you supply your own.)
+2. Create an admin on first start, then an API key with scope `douyin:read`. Set `DOUYIN_BACKEND=api`, `DOUYIN_API_URL=http://127.0.0.1:8000`, `DOUYIN_API_KEY=dtk_...`.
+3. Contract used by `DouyinApiDownloader`: `POST /api/v1/parse?wait=25` with `X-API-Key` and body `{"url": ...}` returns an envelope `{"success", "data", "error"}`; a `202 {"task_id"}` is polled via `GET /api/v1/tasks/{id}` (content at `data.data`). From `data.media.video` it takes the watermark-free `url` plus mirror `urls` (tried in order), `size_bytes`, and `data.media.access.referer`; the CDN request is sent with that `Referer` and a browser `User-Agent`. `max_file_bytes` is enforced from `size_bytes`, `Content-Length` and while streaming (`FileTooLargeError`). If the sidecar fails, the registry falls back to local Douyin → yt-dlp automatically.
 
 No other code changes are needed; new sites = implement `Downloader` and register it in `downloaders/__init__.py:build_registry`.
 
 ## Notes
 
-- `DouyinLocalDownloader` currently delegates to yt-dlp; Douyin often needs fresh cookies (`YTDLP_COOKIES_FILE`). Override `_fetch` to plug in a native parser.
+- `DouyinLocalDownloader` parses the `iesdouyin.com` share page (`window._ROUTER_DATA`) with plain `httpx` (no cookies needed), downloads the watermark-free `play` URL, and falls back to yt-dlp on failure.
+- `FileTooLargeError` is never retried on another downloader.
 
 ## Tests
 

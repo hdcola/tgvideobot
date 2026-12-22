@@ -19,7 +19,7 @@ def build_registry(s: Settings) -> DownloaderRegistry:
     """Order = priority. Douyin-specific adapters first, generic yt-dlp last as fallback."""
     reg = DownloaderRegistry()
     if s.DOUYIN_BACKEND == "api" and s.DOUYIN_API_URL:
-        reg.register(DouyinApiDownloader(s.DOUYIN_API_URL))
+        reg.register(DouyinApiDownloader(s.DOUYIN_API_URL, api_key=s.DOUYIN_API_KEY))
     kw = dict(
         js_runtimes=s.YTDLP_JS_RUNTIMES,
         retries=s.YTDLP_RETRIES,
