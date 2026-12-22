@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from ..models import DownloadError, MediaItem, MediaResult, ProgressCallback
+from ..models import ContentBlock, DownloadError, MediaItem, MediaResult, ProgressCallback
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +32,9 @@ _BLOCK = {
     "blockquote", "tr", "pre", "article", "header", "footer",
 }
 _SKIP = {"script", "style"}
+_HEADINGS = {"h1", "h2", "h3", "h4"}
+MAX_ARTICLE_TEXT_CHARS = 3500
+TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
 _CAPTURE_IDS = {"js_content", "activity-name", "js_name"}
 
 
@@ -49,6 +52,15 @@ class _ArticleParser(HTMLParser):
         self.captures: dict[str, _Capture] = {}  # finished + active
         self.active: dict[str, _Capture] = {}
         self.images: list[str] = []
+        self.raw: list[tuple[str, str]] = []  # ordered ("paragraph"|"heading"|"photo", value) in js_content
+        self._buf: list[str] = []
+        self._heading: Optional[str] = None
+
+    def _flush(self) -> None:
+        text = _normalize_text(" ".join("".join(self._buf).split("\n"))) if self._buf else ""
+        self._buf = []
+        if text:
+            self.raw.append(("heading" if self._heading else "paragraph", text))
 
     def handle_starttag(self, tag: str, attrs) -> None:
         a = {k: (v or "") for k, v in attrs}
@@ -57,6 +69,11 @@ class _ArticleParser(HTMLParser):
             if key and key not in self.meta and a.get("content"):
                 self.meta[key] = a["content"]
             return
+        in_body = "js_content" in self.active
+        if in_body and (tag in _BLOCK or tag in _HEADINGS):
+            self._flush()
+            if tag in _HEADINGS:
+                self._heading = tag
         for cid, cap in self.active.items():
             if tag in _SKIP:
                 cap.skip += 1
@@ -68,6 +85,8 @@ class _ArticleParser(HTMLParser):
             src = self._pick_image(a)
             if src:
                 self.images.append(src)
+                self._flush()
+                self.raw.append(("photo", src))
         cid = a.get("id")
         if cid in _CAPTURE_IDS and cid not in self.active and cid not in self.captures and tag not in _VOID:
             cap = _Capture()
@@ -86,6 +105,10 @@ class _ArticleParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag in _VOID:
             return
+        if "js_content" in self.active and (tag in _BLOCK or tag in _HEADINGS):
+            self._flush()
+            if tag == self._heading:
+                self._heading = None
         for cid in list(self.active):
             cap = self.active[cid]
             if tag in _SKIP and cap.skip:
@@ -94,9 +117,13 @@ class _ArticleParser(HTMLParser):
                 cap.parts.append("\n")
             cap.depth -= 1
             if cap.depth <= 0:
+                if cid == "js_content":
+                    self._flush()
                 del self.active[cid]
 
     def handle_data(self, data: str) -> None:
+        if "js_content" in self.active and not self.captures["js_content"].skip:
+            self._buf.append(data)
         for cap in self.active.values():
             if not cap.skip:
                 cap.parts.append(data)
@@ -270,6 +297,23 @@ def parse_article(page: str) -> dict:
         or _html_to_text(_js_prop_raw(page, "content_noencode"))
         or _html_to_text(p.meta.get("og:description") or "")
     )
+    raw = p.raw
+    if not raw:
+        encoded = _js_prop_raw(page, "content_noencode")
+        if encoded:
+            html_body = _js_unescape(encoded)
+            for _ in range(3):
+                u = htmllib.unescape(html_body)
+                if u == html_body:
+                    break
+                html_body = u
+            bp = _ArticleParser()
+            try:
+                bp.feed('<div id="js_content">' + html_body + "</div>")
+                bp.close()
+            except Exception as e:
+                log.warning("wechat content_noencode parse issue: %s", e)
+            raw = bp.raw
     images: list[str] = []
     for u in p.images:
         if u not in images:
@@ -278,7 +322,7 @@ def parse_article(page: str) -> dict:
         u = _clean(p.meta["og:image"])
         if u.lower().startswith(("http://", "https://")):
             images.append(u)
-    return {"title": title, "author": author, "text": body, "images": images}
+    return {"title": title, "author": author, "text": body, "images": images, "raw": raw}
 
 
 class WechatArticleDownloader:
@@ -309,23 +353,61 @@ class WechatArticleDownloader:
             if not (info["text"] or info["images"] or info["title"]):
                 raise DownloadError("未能从微信公众号文章中提取到内容")
             items: list[MediaItem] = []
-            for i, img_url in enumerate(info["images"]):
-                if len(items) >= MAX_PHOTOS:
-                    break
-                item = await self._fetch_image(client, img_url, out_dir, len(items) + 1)
-                if item:
-                    items.append(item)
+            blocks: list[ContentBlock] = []
+            has_photo = any(k == "photo" for k, _ in info["raw"])
+            if info["raw"] and (has_photo or not info["images"]):
+                blocks = await self._build_blocks(client, info["raw"], out_dir, items)
+            else:
+                for img_url in info["images"]:
+                    if len(items) >= MAX_PHOTOS:
+                        break
+                    item = await self._fetch_image(client, img_url, out_dir, len(items) + 1)
+                    if item:
+                        items.append(item)
+            text = info["text"]
+            if blocks:
+                text = "\n".join(b.text for b in blocks if b.text) or text
             return MediaResult(
                 title=info["title"] or None,
                 author=info["author"] or None,
-                text=info["text"] or None,
+                text=text or None,
                 source_url=url,
                 items=items,
+                blocks=blocks,
                 source=self.name,
             )
         finally:
             if own:
                 await client.aclose()
+
+    async def _build_blocks(self, client, raw, out_dir: Path, items: list[MediaItem]) -> list[ContentBlock]:
+        """Ordered blocks; photos are downloaded lazily (cap MAX_PHOTOS), text is truncated on block boundaries."""
+        blocks: list[ContentBlock] = []
+        budget = MAX_ARTICLE_TEXT_CHARS - len(TRUNCATION_NOTICE)
+        used = 0
+        seen: set[str] = set()
+        truncated = False
+        for kind, val in raw:
+            if kind == "photo":
+                if val in seen or len(items) >= MAX_PHOTOS:
+                    continue
+                seen.add(val)
+                item = await self._fetch_image(client, val, out_dir, len(items) + 1)
+                if item:
+                    items.append(item)
+                    blocks.append(ContentBlock(kind="photo", photo_index=len(items) - 1))
+                continue
+            cost = len(val) + 1
+            if used + cost > budget:
+                if used == 0:  # a single huge first paragraph: hard clip
+                    blocks.append(ContentBlock(kind=kind, text=val[:budget].rstrip()))
+                truncated = True
+                break
+            used += cost
+            blocks.append(ContentBlock(kind=kind, text=val))
+        if truncated:
+            blocks.append(ContentBlock(kind="paragraph", text=TRUNCATION_NOTICE))
+        return blocks
 
     async def _fetch_page(self, client: httpx.AsyncClient, url: str) -> str:
         headers = {"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9"}

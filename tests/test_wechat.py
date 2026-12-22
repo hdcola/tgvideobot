@@ -3,17 +3,18 @@ import asyncio
 import httpx
 import pytest
 
-from aiogram.types import InputRichBlockCollage, InputRichBlockParagraph, InputRichBlockPhoto
+from aiogram.types import InputRichBlockCollage, InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockSectionHeading
 
 from tgvideobot.bot import (
     MAX_ARTICLE_TEXT_CHARS,
+    build_ordered_rich_message,
     build_rich_photo_message,
     build_text_html,
 )
 from tgvideobot.config import Settings
 from tgvideobot.downloaders import WechatArticleDownloader, build_registry
 from tgvideobot.downloaders.wechat import USER_AGENT, is_wechat_url
-from tgvideobot.models import DownloadError, MediaItem, MediaResult
+from tgvideobot.models import ContentBlock, DownloadError, MediaItem, MediaResult
 
 URL = "https://mp.weixin.qq.com/s/AbCdEf123"
 IMG = "https://mmbiz.qpic.cn/mmbiz_jpg/abc{n}/640?wx_fmt=jpeg"
@@ -208,3 +209,84 @@ def test_rich_message_with_title(tmp_path):
     quote = blocks[3]
     assert "全文请点下方原帖查看" in quote.blocks[0].text
     assert len(quote.blocks[0].text) <= MAX_ARTICLE_TEXT_CHARS + 20
+
+
+# ---- ordered blocks ----
+
+def _inline_page(parts):
+    return (
+        '<html><head><meta property="og:title" content="T"/></head><body>'
+        '<a id="js_name">号</a><div id="js_content">' + parts + "</div></body></html>"
+    )
+
+
+def _img(n):
+    return f'<p><img data-src="{IMG.format(n=n)}"/></p>'
+
+
+def _seq(r):
+    return [b.kind if b.kind == "photo" else b.kind for b in r.blocks]
+
+
+async def test_blocks_interleaved_order(tmp_path):
+    h = _inline_page(f"<p>甲</p>{_img(0)}<section>乙<br>丙</section>{_img(1)}<h2>小标题</h2><p>丁</p>")
+    r = await run(mk_handler(h), tmp_path)
+    assert _seq(r) == ["paragraph", "photo", "paragraph", "paragraph", "photo", "heading", "paragraph"]
+    assert [b.text for b in r.blocks if b.kind != "photo"] == ["甲", "乙", "丙", "小标题", "丁"]
+    assert [b.photo_index for b in r.blocks if b.kind == "photo"] == [0, 1]
+    assert len(r.items) == 2
+    assert r.text == "甲\n乙\n丙\n小标题\n丁"
+
+
+async def test_blocks_failed_image_skipped(tmp_path):
+    h = _inline_page(f"<p>甲</p>{_img(0)}<p>乙</p>")
+    r = await run(mk_handler(h, img_status=404), tmp_path)
+    assert _seq(r) == ["paragraph", "paragraph"]
+    assert r.items == []
+
+
+async def test_blocks_photo_index_after_failure(tmp_path):
+    def handler(req):
+        if req.url.host == "mp.weixin.qq.com":
+            return httpx.Response(200, text=_inline_page(f"<p>甲</p>{_img(0)}{_img(1)}"))
+        return httpx.Response(404 if "abc0" in str(req.url) else 200, content=b"I")
+
+    r = await run(handler, tmp_path)
+    assert [(b.kind, b.photo_index) for b in r.blocks] == [("paragraph", None), ("photo", 0)]
+
+
+async def test_blocks_truncation_on_boundary(tmp_path):
+    paras = "".join(f"<p>{'字' * 1000}</p>" for _ in range(5))
+    h = _inline_page(f"<p>头</p>{_img(0)}{paras}{_img(1)}")
+    r = await run(mk_handler(h), tmp_path)
+    assert r.blocks[1].kind == "photo"
+    assert r.blocks[-1].text.endswith("全文请点下方原帖查看）")
+    assert all(b.kind != "photo" for b in r.blocks[2:])
+    assert all(len(b.text) in (1000, len(r.blocks[-1].text)) for b in r.blocks[2:])
+    assert len(r.text) <= MAX_ARTICLE_TEXT_CHARS
+
+
+def test_ordered_rich_message(tmp_path):
+    items = []
+    for i in range(2):
+        p = tmp_path / f"{i}.jpg"
+        p.write_bytes(b"x")
+        items.append(MediaItem(path=p, kind="photo"))
+    res = MediaResult(
+        title="标题", author="号", source_url=URL, items=items,
+        blocks=[
+            ContentBlock(kind="paragraph", text="a"),
+            ContentBlock(kind="photo", photo_index=0),
+            ContentBlock(kind="heading", text="h"),
+            ContentBlock(kind="photo", photo_index=1),
+            ContentBlock(kind="paragraph", text="b"),
+        ],
+    )
+    bl = build_ordered_rich_message(res).blocks
+    kinds = [type(b) for b in bl]
+    assert kinds == [
+        InputRichBlockParagraph, InputRichBlockParagraph, InputRichBlockParagraph, InputRichBlockPhoto,
+        InputRichBlockSectionHeading, InputRichBlockPhoto, InputRichBlockParagraph, InputRichBlockParagraph,
+    ]
+    assert bl[0].text.text == "标题"
+    assert bl[-1].text.url == URL

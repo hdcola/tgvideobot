@@ -17,6 +17,7 @@ from aiogram.types import (
     InputRichBlockExpandableBlockQuotation,
     InputRichBlockParagraph,
     InputRichBlockPhoto,
+    InputRichBlockSectionHeading,
     InputRichMessage,
     Message,
     ReplyParameters,
@@ -298,6 +299,49 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
     return InputRichMessage(blocks=out)
 
 
+def build_ordered_rich_message(result: MediaResult) -> InputRichMessage:
+    """One rich message laid out in original article order (text and inline photos interleaved)."""
+    out: list = []
+    title = _article_title(result)
+    if title:
+        out.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
+    if result.author:
+        name = RichTextBold(text=result.author)
+        if result.author_url:
+            name = RichTextUrl(text=name, url=result.author_url)
+        out.append(InputRichBlockParagraph(text=name))
+    for b in result.blocks:
+        if b.kind == "photo":
+            if b.photo_index is None or not (0 <= b.photo_index < len(result.items)):
+                continue
+            out.append(
+                InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(result.items[b.photo_index].path)))
+            )
+        elif b.text:
+            if b.kind == "heading":
+                out.append(InputRichBlockSectionHeading(text=b.text, size=2))
+            else:
+                out.append(InputRichBlockParagraph(text=b.text))
+    if result.source_url:
+        out.append(InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url)))
+    return InputRichMessage(blocks=out)
+
+
+async def send_ordered_article(bot: Bot, job: Job, result: MediaResult) -> bool:
+    """Try the ordered single-bubble article. True on success."""
+    try:
+        await bot.send_rich_message(
+            chat_id=job.chat_id,
+            rich_message=build_ordered_rich_message(result),
+            reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+            **_thread_kwargs(job.message_thread_id),
+        )
+        return True
+    except Exception as e:
+        log.warning("ordered send_rich_message failed (job %s), falling back to photos + text: %s", job.id, e)
+        return False
+
+
 async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos) -> bool:
     """Try a single rich message holding photos + text. True on success."""
     if not photos or len(photos) > ALBUM_SIZE or not (result.text or result.author or result.source_url):
@@ -351,6 +395,8 @@ def make_uploader(bot: Bot):
                 supports_streaming=True,
                 **_thread_kwargs(job.message_thread_id),
             )
+        if result.blocks and not videos and await send_ordered_article(bot, job, result):
+            return
         if photos:
             if await send_photos_with_text(bot, job, result, photos):
                 return

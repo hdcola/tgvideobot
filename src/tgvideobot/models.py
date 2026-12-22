@@ -48,6 +48,15 @@ class MediaItem:
 
 
 @dataclass
+class ContentBlock:
+    """One ordered piece of an article body (text paragraph, heading, or inline photo)."""
+
+    kind: Literal["paragraph", "heading", "photo"]
+    text: Optional[str] = None
+    photo_index: Optional[int] = None  # index into MediaResult.items for kind == "photo"
+
+
+@dataclass
 class MediaResult:
     items: list[MediaItem] = field(default_factory=list)
     title: Optional[str] = None
@@ -56,6 +65,7 @@ class MediaResult:
     author: Optional[str] = None  # display name of the author
     author_url: Optional[str] = None
     source_url: Optional[str] = None  # canonical link of the original post
+    blocks: list[ContentBlock] = field(default_factory=list)  # ordered body (empty = no inline layout)
 
     @property
     def paths(self) -> list[Path]:
