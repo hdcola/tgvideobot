@@ -144,7 +144,8 @@ async def test_single_photo(tmp_path):
 
 async def test_album_batches_of_ten(tmp_path):
     bot = mkbot()
-    await make_uploader(bot)(job(), res(tmp_path, 23))  # >10: no combined message
+    bot.send_rich_message.side_effect = RuntimeError("no")  # force fallback
+    await make_uploader(bot)(job(), res(tmp_path, 23))
     sizes = [len(c.kwargs["media"]) for c in bot.send_media_group.call_args_list]
     assert sizes == [10, 10, 3]
     assert all(c.kwargs["message_thread_id"] == 3 and c.kwargs["reply_to_message_id"] == 7
@@ -154,7 +155,8 @@ async def test_album_batches_of_ten(tmp_path):
 
 async def test_remainder_of_one_uses_send_photo(tmp_path):
     bot = mkbot()
-    await make_uploader(bot)(job(), res(tmp_path, 11))  # >10: no combined message
+    bot.send_rich_message.side_effect = RuntimeError("no")  # force fallback
+    await make_uploader(bot)(job(), res(tmp_path, 11))
     assert bot.send_media_group.await_count == 1 and bot.send_photo.await_count == 1
 
 
@@ -433,3 +435,30 @@ async def test_article_dollar_math_multiline_mixed(tmp_path):
 async def test_article_plain_text_no_math(tmp_path):
     r = await run(handler_for(_article_payload([_blk("unstyled", "cost $5 and $6")], [])), tmp_path)
     assert [(b.kind, b.text) for b in r.blocks] == [("paragraph", "cost $5 and $6")]
+
+
+@pytest.mark.parametrize("n,expected", [(11, [10, 1]), (12, [10, 2])])
+async def test_many_photos_single_rich_message(tmp_path, n, expected):
+    bot = mkbot()
+    await make_uploader(bot)(job(), res(tmp_path, n, text="hi"))
+    bot.send_rich_message.assert_awaited_once()
+    rm = bot.send_rich_message.call_args.kwargs["rich_message"]
+    media = rm.blocks[: len(expected)]
+    for blk, cnt in zip(media, expected):
+        if cnt == 1:
+            assert isinstance(blk, InputRichBlockPhoto)
+        else:
+            assert isinstance(blk, InputRichBlockCollage) and len(blk.blocks) == cnt
+    assert not any(isinstance(b, (InputRichBlockCollage, InputRichBlockPhoto)) for b in rm.blocks[len(expected):])
+    assert any(isinstance(b, InputRichBlockBlockQuotation) for b in rm.blocks)
+    bot.send_media_group.assert_not_called()
+    bot.send_message.assert_not_called()
+
+
+async def test_many_photos_rich_failure_falls_back_to_batches(tmp_path):
+    bot = mkbot()
+    bot.send_rich_message.side_effect = [RuntimeError("too many media"), None]
+    await make_uploader(bot)(job(), res(tmp_path, 12, text="hi"))
+    sizes = [len(c.kwargs["media"]) for c in bot.send_media_group.call_args_list]
+    assert sizes == [10, 2]
+    assert bot.send_rich_message.await_count == 2

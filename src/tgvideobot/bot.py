@@ -279,8 +279,12 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
     # Local files are embedded directly in the photo blocks; aiogram turns each
     # FSInputFile into an attach://<uuid> multipart field.
     blocks = [InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(it.path))) for it in photos]
-    top = blocks[0] if len(blocks) == 1 else InputRichBlockCollage(blocks=blocks)
-    out = [top]
+    # A Collage holds at most ALBUM_SIZE photos; split more into several media
+    # blocks in the same message (a lone leftover photo becomes a plain Photo).
+    out = []
+    for i in range(0, len(blocks), ALBUM_SIZE):
+        chunk = blocks[i : i + ALBUM_SIZE]
+        out.append(chunk[0] if len(chunk) == 1 else InputRichBlockCollage(blocks=chunk))
     title = _article_title(result)
     if title:
         out.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
@@ -518,7 +522,7 @@ async def send_ordered_article(bot: Bot, job: Job, result: MediaResult) -> bool:
 
 async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos) -> bool:
     """Try a single rich message holding photos + text. True on success."""
-    if not photos or len(photos) > ALBUM_SIZE or not (result.text or result.author or result.source_url):
+    if not photos or not (result.text or result.author or result.source_url):
         return False
     try:
         await bot.send_rich_message(
