@@ -4,6 +4,7 @@ from ..config import Settings
 from .base import Downloader, DownloaderRegistry
 from .douyin import DouyinApiDownloader, DouyinLocalDownloader
 from .fxtwitter import FxTwitterDownloader
+from .wechat import WechatArticleDownloader
 from .xiaohongshu import XiaohongshuDownloader
 from .ytdlp import YtDlpDownloader
 
@@ -13,6 +14,7 @@ __all__ = [
     "DouyinApiDownloader",
     "DouyinLocalDownloader",
     "FxTwitterDownloader",
+    "WechatArticleDownloader",
     "XiaohongshuDownloader",
     "YtDlpDownloader",
     "build_registry",
@@ -31,6 +33,7 @@ def build_registry(s: Settings) -> DownloaderRegistry:
     )
     reg.register(DouyinLocalDownloader(s.YTDLP_COOKIES_FILE, **kw))
     reg.register(XiaohongshuDownloader(s.YTDLP_COOKIES_FILE, **kw))
+    reg.register(WechatArticleDownloader())
     reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE, **kw))
     # X/Twitter fallback: only tried after yt-dlp fails (e.g. guest/activate.json 403)
     reg.register(FxTwitterDownloader())

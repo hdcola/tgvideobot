@@ -1,0 +1,180 @@
+import asyncio
+
+import httpx
+import pytest
+
+from aiogram.types import InputRichBlockCollage, InputRichBlockParagraph, InputRichBlockPhoto
+
+from tgvideobot.bot import (
+    MAX_ARTICLE_TEXT_CHARS,
+    build_rich_photo_message,
+    build_text_html,
+)
+from tgvideobot.config import Settings
+from tgvideobot.downloaders import WechatArticleDownloader, build_registry
+from tgvideobot.downloaders.wechat import USER_AGENT, is_wechat_url
+from tgvideobot.models import DownloadError, MediaItem, MediaResult
+
+URL = "https://mp.weixin.qq.com/s/AbCdEf123"
+IMG = "https://mmbiz.qpic.cn/mmbiz_jpg/abc{n}/640?wx_fmt=jpeg"
+
+
+def page(imgs=0, body="<p>第一段</p><p>第二段 &amp; more</p>", og_image=None):
+    tags = "".join(
+        f'<p><img src="data:image/svg+xml,xx" data-src="{IMG.format(n=i)}"/></p>' for i in range(imgs)
+    )
+    og = f'<meta property="og:image" content="{og_image}"/>' if og_image else ""
+    return f"""<html><head>
+<meta property="og:title" content="测试 &amp; 标题 "/>{og}
+<meta property="og:description" content="摘要"/>
+<script>var nickname = "脚本号"; var msg_title = 'x';</script></head><body>
+<h1 id="activity-name"> 备用标题 </h1>
+<a id="js_name"> 测试公众号 </a>
+<div id="js_content"><script>alert(1)</script><style>.a{{}}</style>{body}{tags}</div>
+</body></html>"""
+
+
+def mk_handler(html, calls=None, img_status=200):
+    def h(req: httpx.Request):
+        if calls is not None:
+            calls.append(req)
+        if req.url.host == "mp.weixin.qq.com":
+            return httpx.Response(200, text=html)
+        return httpx.Response(img_status, content=b"IMG", headers={"content-type": "image/jpeg"})
+    return h
+
+
+async def run(handler, tmp_path):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        return await WechatArticleDownloader(client=c).download(URL, tmp_path)
+
+
+def test_can_handle():
+    d = WechatArticleDownloader()
+    assert d.can_handle(URL)
+    assert d.can_handle("https://mp.weixin.qq.com/s?__biz=MzA&mid=1&idx=1&sn=ab#wechat_redirect")
+    assert not d.can_handle("https://weixin.qq.com/s/x")
+    assert not d.can_handle("https://evilmp.weixin.qq.com.example.com/s/x")
+    assert is_wechat_url(URL)
+    from tgvideobot.urls import is_supported_url
+    assert is_supported_url(URL)
+
+
+def test_registry_order():
+    names = [d.name for d in build_registry(Settings(BOT_TOKEN="x")).candidates(URL)]
+    assert names[0] == "wechat"
+    assert names.index("wechat") < names.index("yt-dlp")
+
+
+async def test_article_extraction(tmp_path):
+    calls = []
+    r = await run(mk_handler(page(imgs=2), calls), tmp_path)
+    assert r.title == "测试 & 标题"
+    assert r.author == "测试公众号"
+    assert r.text == "第一段\n第二段 & more"
+    assert "alert" not in r.text
+    assert r.source == "wechat" and r.source_url == URL
+    assert [i.kind for i in r.items] == ["photo", "photo"]
+    assert all(i.path.exists() and i.path.suffix == ".jpg" for i in r.items)
+    img_reqs = [c for c in calls if c.url.host == "mmbiz.qpic.cn"]
+    assert len(img_reqs) == 2
+    assert all(c.headers["referer"] == "https://mp.weixin.qq.com/" for c in img_reqs)
+    assert all(c.headers["user-agent"] == USER_AGENT for c in calls)
+
+
+async def test_fallback_title_author_and_og_image(tmp_path):
+    html = """<html><head><meta name="author" content="元作者"/>
+<meta property="og:image" content="https://mmbiz.qpic.cn/cover/0?wx_fmt=png"/></head>
+<body><h1 id="activity-name">H1 标题</h1><div id="js_content"><p>正文</p></div></body></html>"""
+    r = await run(mk_handler(html), tmp_path)
+    assert r.title == "H1 标题"
+    assert r.author == "元作者"
+    assert r.text == "正文"
+    assert len(r.items) == 1 and r.items[0].path.suffix == ".png"
+
+
+async def test_script_var_title_and_nickname(tmp_path):
+    html = """<html><body><script>var msg_title = 'JS 标题'; var nickname = "JS 号";</script>
+<div id="js_content"><p>x</p></div></body></html>"""
+    r = await run(mk_handler(html), tmp_path)
+    assert (r.title, r.author) == ("JS 标题", "JS 号")
+
+
+async def test_image_cap_10(tmp_path):
+    calls = []
+    r = await run(mk_handler(page(imgs=15), calls), tmp_path)
+    assert len(r.items) == 10
+    assert len([c for c in calls if c.url.host == "mmbiz.qpic.cn"]) == 10
+
+
+async def test_failed_image_skipped(tmp_path):
+    r = await run(mk_handler(page(imgs=2), img_status=403), tmp_path)
+    assert r.items == [] and r.text
+
+
+@pytest.mark.parametrize("marker", ["环境异常", "请完成安全验证", "secitptpage"])
+async def test_verification_page(tmp_path, marker):
+    with pytest.raises(DownloadError, match="验证拦截"):
+        await run(mk_handler(f"<html><body>{marker}</body></html>"), tmp_path)
+
+
+async def test_timeout_retry_then_success(tmp_path, monkeypatch):
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_: real_sleep(0))
+    n = {"c": 0}
+
+    def h(req):
+        if req.url.host == "mp.weixin.qq.com":
+            n["c"] += 1
+            if n["c"] < 3:
+                raise httpx.ReadTimeout("slow", request=req)
+            return httpx.Response(200, text=page())
+        return httpx.Response(200, content=b"x")
+
+    r = await run(h, tmp_path)
+    assert n["c"] == 3 and r.text
+
+
+async def test_timeout_exhausted_keeps_class_name(tmp_path, monkeypatch):
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_: real_sleep(0))
+
+    def h(req):
+        raise httpx.ConnectTimeout("", request=req)
+
+    with pytest.raises(DownloadError, match="ConnectTimeout"):
+        await run(h, tmp_path)
+
+
+def _long_result(n):
+    return MediaResult(title="长文标题", author="号", text="字" * n, source_url=URL, source="wechat")
+
+
+def test_long_text_truncated_html():
+    out = build_text_html(_long_result(10000))
+    assert "全文请点下方原帖查看" in out
+    assert len(out) < 4096
+    assert "字" * (MAX_ARTICLE_TEXT_CHARS + 1) not in out
+
+
+def test_title_in_html_and_not_duplicated_for_tweets():
+    out = build_text_html(_long_result(50))
+    assert out.startswith("<b>长文标题</b>\n<b>号</b>")
+    tweet = MediaResult(title="hello world", text="hello world and more", author="a")
+    assert "<b>hello world</b>" not in build_text_html(tweet)
+
+
+def test_rich_message_with_title(tmp_path):
+    items = []
+    for i in range(3):
+        p = tmp_path / f"{i}.jpg"
+        p.write_bytes(b"x")
+        items.append(MediaItem(path=p, kind="photo"))
+    msg = build_rich_photo_message(_long_result(10000), items)
+    blocks = msg.blocks
+    assert isinstance(blocks[0], InputRichBlockCollage)
+    assert isinstance(blocks[1], InputRichBlockParagraph)
+    assert blocks[1].text.text == "长文标题"
+    quote = blocks[3]
+    assert "全文请点下方原帖查看" in quote.blocks[0].text
+    assert len(quote.blocks[0].text) <= MAX_ARTICLE_TEXT_CHARS + 20

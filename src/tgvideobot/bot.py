@@ -199,16 +199,38 @@ def build_router(s: Settings, pipeline_getter) -> Router:
 ALBUM_SIZE = 10
 TEXT_LIMIT = 4096
 COLLAPSE_TEXT_THRESHOLD = 200  # body longer than this is quoted collapsed
+MAX_ARTICLE_TEXT_CHARS = 3500  # keep long articles well under Telegram's message limit
+TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
+
+
+def _article_title(result: MediaResult) -> str:
+    """Title to show above the author; empty when it merely echoes the body (e.g. tweets)."""
+    title = (result.title or "").strip()
+    body = (result.text or "").strip()
+    if not title:
+        return ""
+    if body and body.startswith(title.rstrip("…").strip()):
+        return ""
+    return title
+
+
+def _clip_article_text(body: str) -> str:
+    if len(body) <= MAX_ARTICLE_TEXT_CHARS:
+        return body
+    return body[:MAX_ARTICLE_TEXT_CHARS].rstrip() + TRUNCATION_NOTICE
 
 
 def build_text_html(result: MediaResult, *, expandable: Optional[bool] = None, limit: int = TEXT_LIMIT) -> str:
     """Author link + quoted body + source link, as Telegram-compatible HTML."""
     head = ""
+    title = _article_title(result)
+    if title:
+        head = f"<b>{html.escape(title)}</b>\n"
     if result.author:
         a = html.escape(result.author)
-        head = f'<b><a href="{html.escape(result.author_url, quote=True)}">{a}</a></b>\n' if result.author_url else f"<b>{a}</b>\n"
+        head += f'<b><a href="{html.escape(result.author_url, quote=True)}">{a}</a></b>\n' if result.author_url else f"<b>{a}</b>\n"
     foot = f'\n<a href="{html.escape(result.source_url, quote=True)}">🔗 原帖</a>' if result.source_url else ""
-    body = (result.text or "").strip()
+    body = _clip_article_text((result.text or "").strip())
     room = max(limit - len(head) - len(foot) - 60, 100)
     if len(body) > room:
         body = body[: room - 1] + "…"
@@ -252,14 +274,17 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
     blocks = [InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(it.path))) for it in photos]
     top = blocks[0] if len(blocks) == 1 else InputRichBlockCollage(blocks=blocks)
     out = [top]
+    title = _article_title(result)
+    if title:
+        out.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
     if result.author:
         name = RichTextBold(text=result.author)
         if result.author_url:
             name = RichTextUrl(text=name, url=result.author_url)
         out.append(InputRichBlockParagraph(text=name))
-    body = (result.text or "").strip()
+    body = _clip_article_text((result.text or "").strip())
     if body:
-        room = max(limit - len(result.author or "") - 100, 100)
+        room = max(limit - len(result.author or "") - len(title) - 100, 100)
         if len(body) > room:
             body = body[: room - 1] + "…"
         quote_cls = (
