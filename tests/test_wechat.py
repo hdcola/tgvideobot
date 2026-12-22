@@ -3,11 +3,12 @@ import asyncio
 import httpx
 import pytest
 
-from aiogram.types import InputRichBlockCollage, InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockSectionHeading
+from aiogram.types import InputRichBlockCollage, InputRichBlockDetails, InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockSectionHeading
 
 from tgvideobot.bot import (
     MAX_ARTICLE_TEXT_CHARS,
     build_ordered_rich_message,
+    send_ordered_article,
     build_rich_photo_message,
     build_text_html,
 )
@@ -290,3 +291,76 @@ def test_ordered_rich_message(tmp_path):
     ]
     assert bl[0].text.text == "标题"
     assert bl[-1].text.url == URL
+
+
+def _mk_article(tmp_path, long):
+    items = []
+    for i in range(2):
+        p = tmp_path / f"{i}.jpg"
+        p.write_bytes(b"x")
+        items.append(MediaItem(path=p, kind="photo"))
+    big = "字" * (300 if long else 10)
+    return MediaResult(
+        title="标题", author="号", source_url=URL, items=items,
+        blocks=[
+            ContentBlock(kind="paragraph", text=big),
+            ContentBlock(kind="photo", photo_index=0),
+            ContentBlock(kind="heading", text="h"),
+            ContentBlock(kind="photo", photo_index=1),
+            ContentBlock(kind="paragraph", text="b"),
+        ],
+    )
+
+
+def test_short_article_not_collapsed(tmp_path):
+    bl = build_ordered_rich_message(_mk_article(tmp_path, False)).blocks
+    assert not any(isinstance(b, InputRichBlockDetails) for b in bl)
+    assert len(bl) == 2 + 5 + 1
+
+
+def test_long_article_collapsed_after_two_blocks(tmp_path):
+    bl = build_ordered_rich_message(_mk_article(tmp_path, True)).blocks
+    # title, author, 2 preview blocks, Details, source link
+    assert [type(b) for b in bl] == [
+        InputRichBlockParagraph, InputRichBlockParagraph, InputRichBlockParagraph, InputRichBlockPhoto,
+        InputRichBlockDetails, InputRichBlockParagraph,
+    ]
+    d = bl[4]
+    assert d.is_open is False
+    assert d.summary == "展开全文"
+    assert [type(b) for b in d.blocks] == [InputRichBlockSectionHeading, InputRichBlockPhoto, InputRichBlockParagraph]
+    assert bl[-1].text.url == URL
+
+
+class _Job:
+    id = "j"
+    chat_id = 1
+    reply_to = None
+    message_thread_id = None
+
+
+class _FakeBot:
+    def __init__(self, fail_times):
+        self.fail_times = fail_times
+        self.sent = []
+
+    async def send_rich_message(self, **kw):
+        self.sent.append(kw["rich_message"])
+        if len(self.sent) <= self.fail_times:
+            raise RuntimeError("rejected")
+
+
+async def test_details_failure_falls_back_to_expanded(tmp_path):
+    res = _mk_article(tmp_path, True)
+    bot = _FakeBot(1)
+    assert await send_ordered_article(bot, _Job(), res) is True
+    assert len(bot.sent) == 2
+    assert any(isinstance(b, InputRichBlockDetails) for b in bot.sent[0].blocks)
+    assert not any(isinstance(b, InputRichBlockDetails) for b in bot.sent[1].blocks)
+    assert len(bot.sent[1].blocks) == 2 + 5 + 1
+
+
+async def test_both_ordered_attempts_fail(tmp_path):
+    bot = _FakeBot(5)
+    assert await send_ordered_article(bot, _Job(), _mk_article(tmp_path, True)) is False
+    assert len(bot.sent) == 2

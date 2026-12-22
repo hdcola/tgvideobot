@@ -21,6 +21,7 @@ from aiogram.types import (
     InputRichMessage,
     Message,
     ReplyParameters,
+    InputRichBlockDetails,
     RichTextBold,
     RichTextUrl,
 )
@@ -299,47 +300,70 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
     return InputRichMessage(blocks=out)
 
 
-def build_ordered_rich_message(result: MediaResult) -> InputRichMessage:
-    """One rich message laid out in original article order (text and inline photos interleaved)."""
-    out: list = []
+ORDERED_PREVIEW_BLOCKS = 2
+DETAILS_SUMMARY = "展开全文"
+
+
+def build_ordered_rich_message(result: MediaResult, *, collapse: bool = True) -> InputRichMessage:
+    """One rich message laid out in original article order (text and inline photos interleaved).
+
+    Long articles (> COLLAPSE_TEXT_THRESHOLD chars, more than 2 content blocks) show the title,
+    author and the first 2 content blocks; the rest goes into a collapsed Details block. The
+    source link always stays outside the Details."""
+    head: list = []
     title = _article_title(result)
     if title:
-        out.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
+        head.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
     if result.author:
         name = RichTextBold(text=result.author)
         if result.author_url:
             name = RichTextUrl(text=name, url=result.author_url)
-        out.append(InputRichBlockParagraph(text=name))
+        head.append(InputRichBlockParagraph(text=name))
+    content: list = []
+    text_len = 0
     for b in result.blocks:
         if b.kind == "photo":
             if b.photo_index is None or not (0 <= b.photo_index < len(result.items)):
                 continue
-            out.append(
+            content.append(
                 InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(result.items[b.photo_index].path)))
             )
         elif b.text:
+            text_len += len(b.text)
             if b.kind == "heading":
-                out.append(InputRichBlockSectionHeading(text=b.text, size=2))
+                content.append(InputRichBlockSectionHeading(text=b.text, size=2))
             else:
-                out.append(InputRichBlockParagraph(text=b.text))
+                content.append(InputRichBlockParagraph(text=b.text))
+    foot: list = []
     if result.source_url:
-        out.append(InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url)))
-    return InputRichMessage(blocks=out)
+        foot.append(InputRichBlockParagraph(text=RichTextUrl(text="🔗 原帖", url=result.source_url)))
+    if collapse and text_len > COLLAPSE_TEXT_THRESHOLD and len(content) > ORDERED_PREVIEW_BLOCKS:
+        preview = content[:ORDERED_PREVIEW_BLOCKS]
+        rest = content[ORDERED_PREVIEW_BLOCKS:]
+        content = preview + [InputRichBlockDetails(summary=DETAILS_SUMMARY, blocks=rest, is_open=False)]
+    return InputRichMessage(blocks=head + content + foot)
 
 
 async def send_ordered_article(bot: Bot, job: Job, result: MediaResult) -> bool:
-    """Try the ordered single-bubble article. True on success."""
-    try:
-        await bot.send_rich_message(
-            chat_id=job.chat_id,
-            rich_message=build_ordered_rich_message(result),
-            reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
-            **_thread_kwargs(job.message_thread_id),
-        )
-        return True
-    except Exception as e:
-        log.warning("ordered send_rich_message failed (job %s), falling back to photos + text: %s", job.id, e)
-        return False
+    """Try the ordered single-bubble article (collapsed, then fully expanded). True on success."""
+    collapsed = build_ordered_rich_message(result)
+    attempts = []
+    if any(isinstance(b, InputRichBlockDetails) for b in collapsed.blocks):
+        attempts.append(("with Details", collapsed))
+    attempts.append(("expanded", None))
+    for label, msg in attempts:
+        try:
+            await bot.send_rich_message(
+                chat_id=job.chat_id,
+                rich_message=msg or build_ordered_rich_message(result, collapse=False),
+                reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+                **_thread_kwargs(job.message_thread_id),
+            )
+            return True
+        except Exception as e:
+            nxt = "full-expanded ordered article" if label == "with Details" else "photos + text"
+            log.warning("ordered send_rich_message (%s) failed (job %s), falling back to %s: %s", label, job.id, nxt, e)
+    return False
 
 
 async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos) -> bool:
