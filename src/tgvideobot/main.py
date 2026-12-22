@@ -5,7 +5,7 @@ import logging
 
 from aiogram import Dispatcher
 
-from .bot import build_router, create_bot, make_error_notifier, make_uploader
+from .bot import build_router, create_bot, make_error_notifier, make_stage_notifier, make_uploader
 from .config import Settings
 from .downloaders import build_registry
 from .pipeline import Pipeline
@@ -23,6 +23,7 @@ async def amain() -> None:
         max_queue_size=s.MAX_QUEUE_SIZE,
         cleanup_after_upload=s.CLEANUP_AFTER_UPLOAD,
         on_error=make_error_notifier(bot),
+        on_stage=make_stage_notifier(bot),
         max_upload_bytes=s.effective_max_upload_bytes,
         large_file_hint=(
             "" if s.BOT_API_LOCAL_MODE else "如需下载大文件，请启用 Local Bot API Server。"

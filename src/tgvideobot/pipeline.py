@@ -15,6 +15,8 @@ log = logging.getLogger(__name__)
 
 Uploader = Callable[["Job", MediaResult], Awaitable[None]]
 Notifier = Callable[["Job", str], Awaitable[None]]
+# Stage callback: stage is one of "downloading", "uploading", "done".
+StageCallback = Callable[["Job", str], Awaitable[None]]
 
 
 class QueueFullError(Exception):
@@ -27,6 +29,7 @@ class Job:
     chat_id: int = 0
     user_id: int = 0
     reply_to: Optional[int] = None
+    status_message_id: Optional[int] = None
     id: int = 0
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -44,7 +47,9 @@ class Pipeline:
         on_error: Optional[Notifier] = None,
         max_upload_bytes: Optional[int] = None,
         large_file_hint: str = "",
+        on_stage: Optional[StageCallback] = None,
     ):
+        self.on_stage = on_stage
         self.registry = registry
         self.uploader = uploader
         self.download_dir = Path(download_dir)
@@ -103,6 +108,14 @@ class Pipeline:
             "upload_concurrency": self.upload_concurrency,
         }
 
+    async def _stage(self, job: Job, stage: str) -> None:
+        if not self.on_stage:
+            return
+        try:
+            await self.on_stage(job, stage)
+        except Exception:
+            log.exception("on_stage callback failed (job %s, stage %s)", job.id, stage)
+
     async def _fail(self, job: Job, err: Exception) -> None:
         msg = str(err)
         if isinstance(err, FileTooLargeError):
@@ -129,6 +142,7 @@ class Pipeline:
             job: Job = await self._dq.get()
             self.active_downloads += 1
             try:
+                await self._stage(job, "downloading")
                 if self.max_upload_bytes:
                     result = await self.registry.download(
                         job.url, self._job_dir(job), max_file_bytes=self.max_upload_bytes
@@ -151,8 +165,10 @@ class Pipeline:
             job, result = await self._uq.get()
             self.active_uploads += 1
             try:
+                await self._stage(job, "uploading")
                 await self.uploader(job, result)
                 self._cleanup(job)
+                await self._stage(job, "done")
             except asyncio.CancelledError:
                 self._cleanup(job)
                 raise

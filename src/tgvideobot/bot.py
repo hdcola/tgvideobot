@@ -7,6 +7,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.filters import Command
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, Message
 
 from .config import Settings
@@ -15,6 +16,25 @@ from .pipeline import Job, Pipeline, QueueFullError
 from .urls import extract_urls
 
 log = logging.getLogger(__name__)
+
+
+STATUS_TEXT = {
+    "queued": "⏳ 排队中...",
+    "downloading": "⬇️ 下载中...",
+    "uploading": "⬆️ 上传中...",
+}
+
+
+async def _safe_edit(bot: Bot, job: Job, text: str) -> bool:
+    """Edit the job's status message in place. Returns False if it could not be edited."""
+    if job.status_message_id is None:
+        return False
+    try:
+        await bot.edit_message_text(text, chat_id=job.chat_id, message_id=job.status_message_id)
+        return True
+    except TelegramBadRequest as e:
+        log.debug("edit status message failed (job %s): %s", job.id, e)
+        return "not modified" in str(e)
 
 
 def create_bot(s: Settings) -> Bot:
@@ -65,11 +85,13 @@ def build_router(s: Settings, pipeline_getter) -> Router:
                 user_id=m.from_user.id if m.from_user else 0,
                 reply_to=m.message_id,
             )
+            status = await m.reply(STATUS_TEXT["queued"])
+            job.status_message_id = status.message_id
             try:
                 pipeline_getter().submit(job)
             except QueueFullError:
-                return await m.answer("Queue is full, please try again later.")
-            await m.answer(f"✅ Queued: {url}")
+                await _safe_edit(status.bot, job, "Queue is full, please try again later.")
+                return
 
     return router
 
@@ -92,8 +114,32 @@ def make_uploader(bot: Bot):
     return upload
 
 
+def make_stage_notifier(bot: Bot):
+    async def on_stage(job: Job, stage: str) -> None:
+        if job.status_message_id is None:
+            return
+        if stage == "done":
+            try:
+                await bot.delete_message(job.chat_id, job.status_message_id)
+            except TelegramBadRequest as e:
+                log.debug("delete status message failed (job %s): %s", job.id, e)
+            return
+        text = STATUS_TEXT.get(stage)
+        if text:
+            await _safe_edit(bot, job, text)
+
+    return on_stage
+
+
 def make_error_notifier(bot: Bot):
     async def notify(job: Job, err: str) -> None:
-        await bot.send_message(job.chat_id, f"❌ Failed: {job.url}\n{err[:500]}")
+        text = f"⚠️ {err[:500]}" if _is_oversize(err) else f"❌ Failed\n{err[:500]}"
+        if await _safe_edit(bot, job, text):
+            return
+        await bot.send_message(job.chat_id, text, reply_to_message_id=job.reply_to)
 
     return notify
+
+
+def _is_oversize(err: str) -> bool:
+    return "超过当前上限" in err

@@ -127,3 +127,43 @@ async def test_oversize_after_download_skips_upload(tmp_path):
     await p.stop()
     assert up.n == 0 and list(tmp_path.iterdir()) == []
     assert "视频实际大小" in errs[0] and "跳过上传" in errs[0] and errs[0].endswith("HINT")
+
+
+async def test_stage_callbacks_order_and_status_id(tmp_path):
+    stages = []
+
+    async def on_stage(job, stage):
+        stages.append((job.status_message_id, stage))
+
+    up = Up(0)
+    p = Pipeline(Reg(0), up, tmp_path, on_stage=on_stage)
+    await p.start()
+    p.submit(Job(url="a", status_message_id=42))
+    await wait_done(up, 1)
+    await asyncio.sleep(0.05)
+    await p.stop()
+    assert stages == [(42, "downloading"), (42, "uploading"), (42, "done")]
+
+
+async def test_stage_error_no_done(tmp_path):
+    stages, errs = [], []
+
+    async def bad_up(job, result):
+        raise RuntimeError("nope")
+
+    async def on_stage(job, stage):
+        stages.append(stage)
+        raise RuntimeError("callback boom")  # must not break the job
+
+    async def on_err(job, msg):
+        errs.append(msg)
+
+    p = Pipeline(Reg(0), bad_up, tmp_path, on_error=on_err, on_stage=on_stage)
+    await p.start()
+    p.submit(Job(url="a", status_message_id=1))
+    for _ in range(100):
+        if errs:
+            break
+        await asyncio.sleep(0.02)
+    await p.stop()
+    assert stages == ["downloading", "uploading"] and errs == ["nope"]
