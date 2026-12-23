@@ -166,4 +166,4 @@ async def test_empty_handle_shell(tmp_path):
     og = ('<html><head><meta property="og:title" content="Threads" />'
           '<meta property="og:url" content="https://www.threads.com/@/post/D-6nwXyNA" /></head></html>')
     with pytest.raises(NoFallbackDownloadError, match="不公开、已删除或暂不可用"):
-        await run(make(og), tmp_path)
+        await run(make(og), tmp_path, url="https://www.threads.com/@/post/D-6nwXyNA")
