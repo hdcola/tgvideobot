@@ -3,7 +3,7 @@ import pytest
 
 from tgvideobot.downloaders import ThreadsDownloader, build_registry
 from tgvideobot.config import Settings
-from tgvideobot.models import DownloadError, FileTooLargeError
+from tgvideobot.models import DownloadError, FileTooLargeError, NoFallbackDownloadError
 from tgvideobot.urls import is_supported_url
 
 SHARE = "https://www.threads.com/share/HRFzWEWrH"
@@ -155,3 +155,15 @@ async def test_timeout_exhausted_keeps_class_name(monkeypatch, tmp_path):
 async def test_no_og_errors(tmp_path):
     with pytest.raises(DownloadError):
         await run(lambda req: httpx.Response(200, text="<html></html>"), tmp_path)
+
+
+async def test_embed_thread_not_available(tmp_path):
+    with pytest.raises(NoFallbackDownloadError, match="不公开、已删除或暂不可用"):
+        await run(make(page(), "<html><body>Thread NOT available</body></html>"), tmp_path)
+
+
+async def test_empty_handle_shell(tmp_path):
+    og = ('<html><head><meta property="og:title" content="Threads" />'
+          '<meta property="og:url" content="https://www.threads.com/@/post/D-6nwXyNA" /></head></html>')
+    with pytest.raises(NoFallbackDownloadError, match="不公开、已删除或暂不可用"):
+        await run(make(og), tmp_path)

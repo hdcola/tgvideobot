@@ -16,6 +16,7 @@ from ..models import (
     FileTooLargeError,
     MediaItem,
     MediaResult,
+    NoFallbackDownloadError,
     ProgressCallback,
 )
 
@@ -31,6 +32,7 @@ _FALLBACK_UA = (
 )
 _HANDLE_PATH_RE = re.compile(r"^/@(?P<handle>[A-Za-z0-9._]+)(?:/|$)")
 _TITLE_RE = re.compile(r"^(?P<name>.*?)\s*\(@(?P<handle>[A-Za-z0-9._]+)\)")
+_UNAVAILABLE_MSG = "该 Threads 帖子不公开、已删除或暂不可用。"
 _VOID = {"img", "br", "source", "meta", "link", "input", "hr", "area", "base", "col", "wbr"}
 
 
@@ -219,6 +221,8 @@ class ThreadsDownloader:
                 continue
             if resp.status_code != 200:
                 continue
+            if "thread not available" in resp.text.lower():
+                raise NoFallbackDownloadError(_UNAVAILABLE_MSG)
             emb = parse_embed(resp.text)
             if emb["videos"] or emb["images"] or emb["text"]:
                 return emb
@@ -301,6 +305,8 @@ class ThreadsDownloader:
                     kind="photo",
                 ))
         if not result.items and not result.text:
+            if not handle:  # share link resolved to an empty `@/post/...` shell
+                raise NoFallbackDownloadError(_UNAVAILABLE_MSG)
             raise DownloadError("threads post has no text and no media")
         return result
 

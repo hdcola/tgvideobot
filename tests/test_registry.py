@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from tgvideobot.downloaders import DownloaderRegistry
-from tgvideobot.models import DownloadError, MediaItem, MediaResult
+from tgvideobot.models import DownloadError, MediaItem, NoFallbackDownloadError, MediaResult
 
 
 class Fake:
@@ -52,3 +52,15 @@ async def test_file_too_large_not_fallback():
         await DownloaderRegistry([a, b]).download("u", Path("."), max_file_bytes=50 * 2**20)
     assert a.calls == 1 and b.calls == 0 and ei.value.is_estimate
     assert "预计大小 60.0 MiB" in str(ei.value) and "50 MiB" in str(ei.value)
+
+
+async def test_no_fallback_error_passthrough():
+    class Stop(Fake):
+        async def download(self, url, out_dir, progress_cb=None):
+            self.calls += 1
+            raise NoFallbackDownloadError("不可用")
+
+    a, b = Stop("a"), Fake("b")
+    with pytest.raises(NoFallbackDownloadError) as ei:
+        await DownloaderRegistry([a, b]).download("http://x", Path("."))
+    assert str(ei.value) == "不可用" and a.calls == 1 and b.calls == 0

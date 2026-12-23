@@ -11,6 +11,11 @@ class DownloadError(Exception):
     """Raised by a downloader when it cannot fetch the media."""
 
 
+class NoFallbackDownloadError(DownloadError):
+    """Definitive failure (e.g. private/deleted post): other adapters must not be tried and
+    the message is already user-friendly, so it is shown as-is."""
+
+
 def format_size(n: float) -> str:
     return f"{n / 1024 / 1024:.1f} MiB"
 

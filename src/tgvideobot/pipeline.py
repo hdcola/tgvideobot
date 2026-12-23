@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from .downloaders.base import DownloaderRegistry
-from .models import FileTooLargeError, MediaResult
+from .models import FileTooLargeError, MediaResult, NoFallbackDownloadError
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +123,8 @@ class Pipeline:
             log.warning("Job %s skipped: %s", job.id, err)
             if self.large_file_hint:
                 msg = f"{msg}\n{self.large_file_hint}"
+        elif isinstance(err, NoFallbackDownloadError):
+            log.warning("Job %s unavailable: %s", job.id, err)
         else:
             log.error("Job %s failed: %s", job.id, err)
         self._cleanup(job)

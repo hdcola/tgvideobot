@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
-from ..models import DownloadError, FileTooLargeError, MediaResult, ProgressCallback
+from ..models import DownloadError, FileTooLargeError, NoFallbackDownloadError, MediaResult, ProgressCallback
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +54,8 @@ class DownloaderRegistry:
                 return await d.download(url, out_dir, progress_cb, max_file_bytes=max_file_bytes)
             except FileTooLargeError:
                 raise  # same video would be too large for every adapter
+            except NoFallbackDownloadError:
+                raise  # definitive, user-friendly failure: no fallback, no prefix
             except Exception as e:  # fall back to next adapter
                 log.warning("Downloader %s failed for %s: %s", d.name, url, e)
                 errors.append(f"{d.name}: {e}")
