@@ -12,6 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     FSInputFile,
     InputMediaPhoto,
+    InputMediaVideo,
     InputRichBlockBlockQuotation,
     InputRichBlockCollage,
     InputRichBlockExpandableBlockQuotation,
@@ -19,6 +20,7 @@ from aiogram.types import (
     InputRichBlockMathematicalExpression,
     InputRichBlockParagraph,
     InputRichBlockPhoto,
+    InputRichBlockVideo,
     InputRichBlockSectionHeading,
     InputRichBlockTable,
     RichBlockTableCell,
@@ -274,14 +276,28 @@ async def send_post_text(bot: Bot, job: Job, result: MediaResult) -> None:
     )
 
 
-def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_LIMIT) -> InputRichMessage:
-    """One rich message: photo / collage + author link + expandable body + source link."""
-    # Local files are embedded directly in the photo blocks; aiogram turns each
+def _rich_video_block(it) -> InputRichBlockVideo:
+    return InputRichBlockVideo(
+        video=InputMediaVideo(
+            media=FSInputFile(it.path),
+            width=it.width,
+            height=it.height,
+            duration=int(it.duration) if it.duration else None,
+            thumbnail=FSInputFile(it.thumbnail) if it.thumbnail else None,
+            supports_streaming=True,
+        )
+    )
+
+
+def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_LIMIT, videos=()) -> InputRichMessage:
+    """One rich message: video(s) + photo / collage + author link + expandable body + source link."""
+    # Local files are embedded directly in the media blocks; aiogram turns each
     # FSInputFile into an attach://<uuid> multipart field.
+    video_blocks = [_rich_video_block(it) for it in videos]
     blocks = [InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(it.path))) for it in photos]
     # A Collage holds at most ALBUM_SIZE photos; split more into several media
     # blocks in the same message (a lone leftover photo becomes a plain Photo).
-    out = []
+    out = list(video_blocks)
     for i in range(0, len(blocks), ALBUM_SIZE):
         chunk = blocks[i : i + ALBUM_SIZE]
         out.append(chunk[0] if len(chunk) == 1 else InputRichBlockCollage(blocks=chunk))
@@ -520,20 +536,20 @@ async def send_ordered_article(bot: Bot, job: Job, result: MediaResult) -> bool:
     return sent_any
 
 
-async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos) -> bool:
-    """Try a single rich message holding photos + text. True on success."""
-    if not photos or not (result.text or result.author or result.source_url):
+async def send_photos_with_text(bot: Bot, job: Job, result: MediaResult, photos, videos=()) -> bool:
+    """Try a single rich message holding videos/photos + text. True on success."""
+    if not (photos or videos) or not (result.text or result.author or result.source_url):
         return False
     try:
         await bot.send_rich_message(
             chat_id=job.chat_id,
-            rich_message=build_rich_photo_message(result, photos),
+            rich_message=build_rich_photo_message(result, photos, videos=videos),
             reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
             **_thread_kwargs(job.message_thread_id),
         )
         return True
     except Exception as e:
-        log.warning("combined send_rich_message failed (job %s), falling back to photos + text: %s", job.id, e)
+        log.warning("combined send_rich_message failed (job %s), falling back to separate media + text: %s", job.id, e)
         return False
 
 
@@ -560,6 +576,8 @@ def make_uploader(bot: Bot):
     async def upload(job: Job, result: MediaResult) -> None:
         videos = [i for i in result.items if i.kind != "photo"]
         photos = [i for i in result.items if i.kind == "photo"]
+        if videos and await send_photos_with_text(bot, job, result, photos, videos):
+            return
         for item in videos:
             await bot.send_video(
                 chat_id=job.chat_id,

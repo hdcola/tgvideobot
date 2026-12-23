@@ -462,3 +462,61 @@ async def test_many_photos_rich_failure_falls_back_to_batches(tmp_path):
     sizes = [len(c.kwargs["media"]) for c in bot.send_media_group.call_args_list]
     assert sizes == [10, 2]
     assert bot.send_rich_message.await_count == 2
+
+
+# ---- video + text combined rich message ----
+def vres(tmp_path, n=1, text="short", **kw):
+    items = []
+    for i in range(n):
+        f = tmp_path / f"v{i}.mp4"
+        f.write_bytes(b"x")
+        t = tmp_path / f"t{i}.jpg"
+        t.write_bytes(b"x")
+        items.append(MediaItem(path=f, width=10, height=20, duration=3.5, thumbnail=t))
+    return MediaResult(items=items, text=text, author="A", author_url="https://x.com/a",
+                       source_url="https://x.com/a/status/1", **kw)
+
+
+@pytest.mark.parametrize("n,quote", [(50, InputRichBlockBlockQuotation), (300, InputRichBlockExpandableBlockQuotation)])
+async def test_video_with_text_single_rich(tmp_path, n, quote):
+    from aiogram.types import InputRichBlockVideo
+    bot = mkbot()
+    await make_uploader(bot)(job(), vres(tmp_path, 1, text="x" * n))
+    bot.send_video.assert_not_called()
+    bot.send_rich_message.assert_awaited_once()
+    kw = bot.send_rich_message.call_args.kwargs
+    assert kw["reply_parameters"].message_id == 7 and kw["message_thread_id"] == 3
+    blocks = kw["rich_message"].blocks
+    assert isinstance(blocks[0], InputRichBlockVideo)
+    assert any(isinstance(b, quote) for b in blocks)
+    assert "🔗 原帖" in str(blocks[-1])
+
+
+async def test_video_rich_message_serializes(tmp_path):
+    from aiogram.client.session.aiohttp import AiohttpSession
+    from aiogram.types import InputRichBlockVideo
+    r = vres(tmp_path, 2)
+    rm = build_rich_photo_message(r, [], videos=r.items)
+    assert sum(isinstance(b, InputRichBlockVideo) for b in rm.blocks) == 2
+    files = {}
+    data = AiohttpSession().prepare_value(rm, bot=MagicMock(), files=files, _dumps_json=False)
+    assert len(files) == 4  # 2 videos + 2 thumbnails
+    assert str(data).count("attach://") == 4
+
+
+async def test_video_rich_failure_falls_back(tmp_path):
+    bot = mkbot()
+    bot.send_rich_message.side_effect = [RuntimeError("too big"), None]
+    await make_uploader(bot)(job(), vres(tmp_path, 1, text="hi"))
+    bot.send_video.assert_awaited_once()
+    assert bot.send_video.call_args.kwargs["caption"] is None
+    assert bot.send_rich_message.await_count == 2  # combined attempt + standalone body
+
+
+async def test_plain_video_skips_rich(tmp_path):
+    bot = mkbot()
+    r = vres(tmp_path, 1, text=None)
+    r.author = r.author_url = r.source_url = None
+    await make_uploader(bot)(job(), r)
+    bot.send_video.assert_awaited_once()
+    bot.send_rich_message.assert_not_called()
