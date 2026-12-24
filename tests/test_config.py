@@ -17,7 +17,7 @@ def test_defaults(monkeypatch):
     s = mk(monkeypatch, BOT_TOKEN="t")
     assert s.BOT_API_BASE_URL is None and s.BOT_API_LOCAL_MODE is False
     assert s.ALLOWED_USER_IDS == [] and s.is_allowed(1)
-    assert s.DOWNLOAD_DIR == Path("./data/downloads")
+    assert s.DOWNLOAD_DIR == Path("./data/downloads").resolve()
     assert (s.DOWNLOAD_CONCURRENCY, s.UPLOAD_CONCURRENCY, s.MAX_QUEUE_SIZE) == (2, 2, 100)
     assert s.CLEANUP_AFTER_UPLOAD is True and s.YTDLP_COOKIES_FILE is None
     assert s.DOUYIN_BACKEND == "local" and s.DOUYIN_API_URL is None
