@@ -66,6 +66,30 @@ def _pick_stream(note: dict) -> dict:
     return cands[0][3]
 
 
+def _image_urls(note: dict) -> list[str]:
+    """Best watermark-free URL per image: infoList H5_DTL -> url -> urlDefault -> urlPre."""
+    out: list[str] = []
+    for img in note.get("imageList") or []:
+        if not isinstance(img, dict):
+            continue
+        u = next((i.get("url") for i in img.get("infoList") or []
+                  if isinstance(i, dict) and i.get("imageScene") == "H5_DTL" and i.get("url")), None)
+        u = u or img.get("url") or img.get("urlDefault") or img.get("urlPre")
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
+def _image_ext(url: str, content_type: Optional[str]) -> str:
+    ct = (content_type or "").split(";")[0].strip().lower()
+    by_ct = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
+             "image/heic": ".heic", "image/avif": ".avif"}
+    if ct in by_ct:
+        return by_ct[ct]
+    suf = Path(urlparse(url).path).suffix.lower()
+    return suf if suf in (".jpg", ".jpeg", ".png", ".webp", ".gif") else ".jpg"
+
+
 class XiaohongshuDownloader:
     """Xiaohongshu / RedNote adapter.
 
@@ -129,6 +153,8 @@ class XiaohongshuDownloader:
         client = self._client or httpx.AsyncClient(timeout=self._timeout, follow_redirects=True)
         try:
             info = await self._resolve(client, url)
+            if info.get("kind") == "images":
+                return await self._download_images(client, info, url, out_dir, max_file_bytes)
             title = info["title"]
             est = info.get("size")
             if max_file_bytes and est and est > max_file_bytes:
@@ -165,6 +191,34 @@ class XiaohongshuDownloader:
         finally:
             if own:
                 await client.aclose()
+
+    async def _download_images(self, client, info: dict, url: str, out_dir: Path,
+                               max_file_bytes) -> MediaResult:
+        safe = re.sub(r"[^\w.-]+", "_", info["id"])[:64]
+        headers = {"User-Agent": _MOBILE_UA, "Referer": "https://www.xiaohongshu.com/"}
+        items: list[MediaItem] = []
+        for idx, iurl in enumerate(info["image_urls"], 1):
+            try:
+                r = await self._retry("image", lambda: client.get(iurl, headers=headers))
+                r.raise_for_status()
+                data = r.content
+                if not data:
+                    raise DownloadError("empty image response")
+                if max_file_bytes and len(data) > max_file_bytes:
+                    log.warning("xiaohongshu image %d too large (%d bytes), skipped", idx, len(data))
+                    continue
+                dest = out_dir / f"{safe}_{idx}{_image_ext(iurl, r.headers.get('content-type'))}"
+                dest.write_bytes(data)
+                items.append(MediaItem(path=dest, kind="photo"))
+            except (httpx.HTTPError, DownloadError) as e:
+                log.warning("xiaohongshu image %d/%d failed: %s: %s", idx,
+                            len(info["image_urls"]), type(e).__name__, e)
+        if not items:
+            raise DownloadError("xiaohongshu image note: all images failed to download")
+        return MediaResult(
+            items=items, title=info["title"], author=info["author"], text=info["text"],
+            source_url=url, source=self.name,
+        )
 
     async def _get_state(self, client: httpx.AsyncClient, url: str) -> tuple[Optional[dict], str, str]:
         headers = {"User-Agent": _MOBILE_UA, "Referer": "https://www.xiaohongshu.com/"}
@@ -208,8 +262,25 @@ class XiaohongshuDownloader:
         note = ((((state.get("noteData") or {}).get("data")) or {}).get("noteData")) or {}
         if not note:
             raise DownloadError("empty noteData in __INITIAL_STATE__")
-        if note.get("type") != "video":
-            raise DownloadError(f"note type {note.get('type')!r} is not a video")
+        is_video = note.get("type") == "video" or bool(note.get("video"))
+        image_urls = _image_urls(note)
+        if not is_video or (note.get("type") == "normal" and image_urls):
+            if not image_urls:
+                raise DownloadError(
+                    f"note type {note.get('type')!r} has neither video nor images")
+            user = note.get("user") or {}
+            nid = str(note.get("noteId") or "")
+            if not nid:
+                m = _NOTE_ID_RE.search(final)
+                nid = m.group(1) if m else "xhs"
+            return {
+                "kind": "images",
+                "id": nid,
+                "title": note.get("title") or None,
+                "author": user.get("nickName") or user.get("nickname") or None,
+                "text": (note.get("desc") or "").strip() or None,
+                "image_urls": image_urls,
+            }
         s = _pick_stream(note)
         urls = [s["masterUrl"], *(s.get("backupUrls") or [])]
         nid = str(note.get("noteId") or "")
