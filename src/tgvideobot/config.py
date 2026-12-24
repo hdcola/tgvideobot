@@ -73,6 +73,12 @@ class Settings(BaseSettings):
     def _empty_to_none(cls, v):
         return None if isinstance(v, str) and not v.strip() else v
 
+    @field_validator("DOWNLOAD_DIR", mode="after")
+    @classmethod
+    def _absolute_download_dir(cls, v: Path) -> Path:
+        # Local Bot API Server reads uploads by path: it must be absolute.
+        return v.expanduser().resolve()
+
     @property
     def effective_max_upload_mb(self) -> float:
         if self.MAX_UPLOAD_SIZE_MB is not None:
