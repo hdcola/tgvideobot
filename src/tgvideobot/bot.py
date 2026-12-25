@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import html
 import logging
 from typing import Optional
@@ -11,8 +12,10 @@ from aiogram.filters import Command, CommandObject
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     FSInputFile,
+    InputMediaAudio,
     InputMediaPhoto,
     InputMediaVideo,
+    InputRichBlockAudio,
     InputRichBlockBlockQuotation,
     InputRichBlockCollage,
     InputRichBlockExpandableBlockQuotation,
@@ -325,6 +328,88 @@ def build_rich_photo_message(result: MediaResult, photos, *, limit: int = TEXT_L
     return InputRichMessage(blocks=out)
 
 
+def _audio_text_blocks(result: MediaResult, limit: int = TEXT_LIMIT) -> list:
+    out: list = []
+    title = _article_title(result)
+    if title:
+        out.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
+    ab = _author_block(result)
+    if ab:
+        out.append(ab)
+    body = _clip_article_text((result.text or "").strip())
+    if body:
+        room = max(limit - len(result.author or "") - len(title) - 100, 100)
+        if len(body) > room:
+            body = body[: room - 1] + "…"
+        quote_cls = (
+            InputRichBlockExpandableBlockQuotation
+            if len(body) > COLLAPSE_TEXT_THRESHOLD
+            else InputRichBlockBlockQuotation
+        )
+        out.append(quote_cls(blocks=[InputRichBlockParagraph(text=body)]))
+    sb = _source_block(result)
+    if sb:
+        out.append(sb)
+    return out
+
+
+def build_rich_audio_message(result: MediaResult, item, *, limit: int = TEXT_LIMIT) -> InputRichMessage:
+    """One rich message: audio player + bold title + show/author + collapsible notes + source link."""
+    audio = InputRichBlockAudio(
+        audio=InputMediaAudio(
+            media=FSInputFile(item.path),
+            duration=int(item.duration) if item.duration else None,
+            performer=result.author,
+            title=result.title,
+            thumbnail=FSInputFile(item.thumbnail) if item.thumbnail else None,
+        )
+    )
+    return InputRichMessage(blocks=[audio, *_audio_text_blocks(result, limit)])
+
+
+async def send_audio_result(bot: Bot, job: Job, result: MediaResult, item) -> None:
+    """Single rich message with the audio; falls back to send_audio + a separate text message."""
+    try:
+        await bot.send_rich_message(
+            chat_id=job.chat_id,
+            rich_message=build_rich_audio_message(result, item),
+            reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+            **_thread_kwargs(job.message_thread_id),
+        )
+        return
+    except Exception as e:
+        log.warning("audio send_rich_message failed (job %s), falling back to send_audio: %s", job.id, e)
+    await bot.send_audio(
+        chat_id=job.chat_id,
+        audio=FSInputFile(item.path),
+        title=result.title,
+        performer=result.author,
+        duration=int(item.duration) if item.duration else None,
+        thumbnail=FSInputFile(item.thumbnail) if item.thumbnail else None,
+        reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+        **_thread_kwargs(job.message_thread_id),
+    )
+    if result.text or result.source_url:
+        body = build_text_html(dataclasses.replace(result, title=None))
+        try:
+            await bot.send_rich_message(
+                chat_id=job.chat_id,
+                rich_message=InputRichMessage(html=body),
+                reply_parameters=ReplyParameters(message_id=job.reply_to) if job.reply_to else None,
+                **_thread_kwargs(job.message_thread_id),
+            )
+        except Exception as e:
+            log.warning("fallback text send_rich_message failed (job %s): %s", job.id, e)
+            await bot.send_message(
+                chat_id=job.chat_id,
+                text=body,
+                parse_mode="HTML",
+                reply_to_message_id=job.reply_to,
+                disable_web_page_preview=True,
+                **_thread_kwargs(job.message_thread_id),
+            )
+
+
 ORDERED_PREVIEW_BLOCKS = 2
 DETAILS_SUMMARY = "展开全文"
 MAX_ARTICLE_PARTS = 3
@@ -574,7 +659,12 @@ async def send_photos(bot: Bot, job: Job, items) -> None:
 
 def make_uploader(bot: Bot):
     async def upload(job: Job, result: MediaResult) -> None:
-        videos = [i for i in result.items if i.kind != "photo"]
+        audios = [i for i in result.items if i.kind == "audio"]
+        if audios:
+            for a in audios:
+                await send_audio_result(bot, job, result, a)
+            return
+        videos = [i for i in result.items if i.kind not in ("photo", "audio")]
         photos = [i for i in result.items if i.kind == "photo"]
         if videos and await send_photos_with_text(bot, job, result, photos, videos):
             return

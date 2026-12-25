@@ -33,6 +33,8 @@ SUPPORTED_DOMAINS: tuple[str, ...] = (
     "instagram.com", "instagr.am",
     # Threads
     "threads.com", "threads.net",
+    # Apple Podcasts
+    "podcasts.apple.com",
     # WeChat Official Account articles
     "mp.weixin.qq.com",
 )

@@ -19,6 +19,7 @@ A Telegram bot (Python + aiogram 3). Drop a link — even buried in messy share 
 | **Facebook** | `yt-dlp` |
 | **Instagram** | `yt-dlp` |
 | **Threads** | `threads.com` / `threads.net`: OpenGraph + public `/embed` page (full text, images, video) |
+| **Apple Podcasts** | `podcasts.apple.com` single episodes (`?i=`): iTunes Lookup API, sent as a single-bubble audio `RichMessage` with collapsible show notes (`yt-dlp` fallback) |
 | **WeChat Official Account articles** | `mp.weixin.qq.com`, ordered text and images |
 
 Extra domains can be added with `EXTRA_SUPPORTED_DOMAINS`.

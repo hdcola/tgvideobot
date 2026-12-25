@@ -19,6 +19,7 @@
 | **Facebook** | `yt-dlp` |
 | **Instagram** | `yt-dlp` |
 | **Threads** | `threads.com` / `threads.net`：OpenGraph + 公开 `/embed` 页（完整正文、图片、视频） |
+| **Apple Podcasts** | `podcasts.apple.com` 单集链接（含 `?i=`）：iTunes Lookup API，单气泡音频 `RichMessage` + 智能折叠简介（失败回退 `yt-dlp`） |
 | **微信公众号文章** | `mp.weixin.qq.com`，按顺序图文混排 |
 
 可通过 `EXTRA_SUPPORTED_DOMAINS` 增加额外域名。

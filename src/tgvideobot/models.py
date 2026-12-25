@@ -49,7 +49,7 @@ class MediaItem:
     height: Optional[int] = None
     duration: Optional[float] = None
     thumbnail: Optional[Path] = None
-    kind: Literal["video", "photo"] = "video"
+    kind: Literal["video", "photo", "audio"] = "video"
 
 
 @dataclass
