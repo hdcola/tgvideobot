@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..config import Settings
+from .apple_music import AppleMusicDownloader
 from .apple_podcasts import ApplePodcastsDownloader
 from .base import Downloader, DownloaderRegistry
 from .douyin import DouyinApiDownloader, DouyinLocalDownloader
@@ -11,6 +12,7 @@ from .xiaohongshu import XiaohongshuDownloader
 from .ytdlp import YtDlpDownloader
 
 __all__ = [
+    "AppleMusicDownloader",
     "ApplePodcastsDownloader",
     "Downloader",
     "DownloaderRegistry",
@@ -40,6 +42,7 @@ def build_registry(s: Settings) -> DownloaderRegistry:
     reg.register(WechatArticleDownloader())
     reg.register(ThreadsDownloader())
     reg.register(ApplePodcastsDownloader())
+    reg.register(AppleMusicDownloader())
     reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE, **kw))
     # X/Twitter fallback: only tried after yt-dlp fails (e.g. guest/activate.json 403)
     reg.register(FxTwitterDownloader())

@@ -19,6 +19,7 @@
 | **Facebook** | `yt-dlp` |
 | **Instagram** | `yt-dlp` |
 | **Threads** | `threads.com` / `threads.net`：OpenGraph + 公开 `/embed` 页（完整正文、图片、视频） |
+| **Apple Music** | `music.apple.com` 单曲链接（含 `?i=` 或 `/song/`）：官方元数据 + 30 秒试听片段（不绕过 DRM），单气泡音频 `RichMessage`（无试听则发封面卡片） |
 | **Apple Podcasts** | `podcasts.apple.com` 单集链接（含 `?i=`）：iTunes Lookup API，单气泡音频 `RichMessage` + 智能折叠简介（失败回退 `yt-dlp`） |
 | **微信公众号文章** | `mp.weixin.qq.com`，按顺序图文混排 |
 

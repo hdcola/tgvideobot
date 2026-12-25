@@ -17,7 +17,7 @@
 | `ADMIN_USER_IDS` | 逗号分隔或 JSON 列表 | 空 | 否 | 可使用 `/allow`、`/disallow` 的管理员；留空则回退为 `ALLOWED_USER_IDS`，两者都空则这两个命令被禁用 |
 | `ALLOWED_CHATS_FILE` | 路径 | `data/allowed_chats.json` | 否 | 通过 `/allow` 动态授权的群 ID（JSON），与 `ALLOWED_CHAT_IDS` 合并生效；容器部署请放在持久化卷内 |
 | `ALLOWED_CHAT_IDS` | 逗号分隔或 JSON 列表 | 空 | 否 | 群/会话白名单，支持负数群 ID（如 `-1001234567890`）。与 `ALLOWED_USER_IDS` 均为空 = 全部放行；任一非空 = 用户 **或** 群命中即放行，否则静默忽略 |
-| `EXTRA_SUPPORTED_DOMAINS` | 逗号分隔或 JSON 列表 | 空 | 否 | 在内置平台域名（YouTube / 抖音 / X(Twitter) / 小红书 / Facebook / Instagram / Threads / Apple Podcasts / 微信公众号文章）之外额外自动下载的域名，按后缀边界匹配子域名 |
+| `EXTRA_SUPPORTED_DOMAINS` | 逗号分隔或 JSON 列表 | 空 | 否 | 在内置平台域名（YouTube / 抖音 / X(Twitter) / 小红书 / Facebook / Instagram / Threads / Apple Podcasts / Apple Music（官方元数据 + 30 秒试听） / 微信公众号文章）之外额外自动下载的域名，按后缀边界匹配子域名 |
 
 ### 并发与队列
 
