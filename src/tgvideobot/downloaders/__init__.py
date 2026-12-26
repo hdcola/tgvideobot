@@ -42,7 +42,13 @@ def build_registry(s: Settings) -> DownloaderRegistry:
     reg.register(WechatArticleDownloader())
     reg.register(ThreadsDownloader())
     reg.register(ApplePodcastsDownloader())
-    reg.register(AppleMusicDownloader())
+    reg.register(
+        AppleMusicDownloader(
+            youtube_fallback=s.APPLE_MUSIC_YOUTUBE_FALLBACK,
+            cookies_file=s.YTDLP_COOKIES_FILE,
+            **kw,
+        )
+    )
     reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE, **kw))
     # X/Twitter fallback: only tried after yt-dlp fails (e.g. guest/activate.json 403)
     reg.register(FxTwitterDownloader())

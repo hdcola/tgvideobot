@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from pathlib import Path
@@ -17,6 +18,7 @@ from ..models import (
     ProgressCallback,
 )
 from .apple_podcasts import _COUNTRY_RE, _LOOKUP_URL, _UA, ApplePodcastsDownloader
+from .ytdlp import YtDlpDownloader
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +28,49 @@ _NOT_FOUND_MSG = "未找到该 Apple Music 单曲信息。"
 _SONG_RE = re.compile(r"/song/[^/]*/(\d+)|/song/(\d+)")
 _PREVIEW_NOTE = "30 秒官方试听片段，完整版请点下方原帖。"
 _NO_PREVIEW_NOTE = "该曲目暂无官方试听片段，完整版请点下方原帖。"
+_YT_NOTE = "音频来源：YouTube 公开搜索匹配（{url}）"
+_YT_SEARCH_N = 5
+_YT_MAX_DIFF = 60  # seconds vs official duration
+_YT_MAX_UNKNOWN = 600  # seconds cap when official duration unknown
+_BAD_KEYWORDS = (
+    "live", "cover", "翻唱", "karaoke", "卡拉ok", "伴奏", "instrumental",
+    "reaction", "remix", "sped up", "slowed", "nightcore", "现场", "演唱会",
+)
+
+
+def score_candidate(cand: dict, track_name: str, target_duration: Optional[int]) -> Optional[float]:
+    """Lower is better; None = reject. Closest duration wins, non-original keywords are penalised."""
+    dur = cand.get("duration")
+    if not isinstance(dur, (int, float)) or dur <= 0:
+        return None
+    if target_duration:
+        diff = abs(dur - target_duration)
+        if diff > _YT_MAX_DIFF:
+            return None
+    else:
+        diff = 0
+        if dur > _YT_MAX_UNKNOWN or dur < 30:
+            return None
+    title = (cand.get("title") or "").lower()
+    ref = (track_name or "").lower()
+    score = float(diff)
+    for kw in _BAD_KEYWORDS:
+        if kw in title and kw not in ref:
+            score += 40
+    if ref and ref.strip(" -") not in title:
+        score += 15
+    return score
+
+
+def pick_candidate(cands: list, track_name: str, target_duration: Optional[int]) -> Optional[dict]:
+    best, best_score = None, None
+    for c in cands:
+        if not c:
+            continue
+        sc = score_candidate(c, track_name, target_duration)
+        if sc is not None and (best_score is None or sc < best_score):
+            best, best_score = c, sc
+    return best
 
 
 def _host_ok(url: str) -> bool:
@@ -58,6 +103,21 @@ def _fmt_duration(ms) -> Optional[str]:
 
 class AppleMusicDownloader(ApplePodcastsDownloader):
     name = "apple-music"
+
+    def __init__(
+        self,
+        client: Optional[httpx.AsyncClient] = None,
+        youtube_fallback: bool = True,
+        cookies_file: Optional[str] = None,
+        js_runtimes: Optional[str] = None,
+        retries: int = 3,
+        fragment_retries: int = 5,
+    ):
+        super().__init__(client)
+        self.youtube_fallback = youtube_fallback
+        self._yt = YtDlpDownloader(
+            cookies_file, js_runtimes=js_runtimes, retries=retries, fragment_retries=fragment_retries,
+        ) if youtube_fallback else None
 
     def can_handle(self, url: str) -> bool:
         return _host_ok(url)
@@ -134,8 +194,20 @@ class AppleMusicDownloader(ApplePodcastsDownloader):
             parts.append(f"完整时长：{dur}")
         meta = " · ".join(parts)
 
+        yt = None
+        if self.youtube_fallback:
+            try:
+                yt = await self._try_youtube(info, out_dir, track_id, max_file_bytes)
+            except Exception as e:
+                log.warning("apple music youtube match failed, falling back to preview: %s", e)
         preview = info.get("previewUrl")
-        if preview:
+        if yt:
+            dest, yt_url, yt_dur = yt
+            item = MediaItem(path=dest, duration=yt_dur, thumbnail=thumb, kind="audio")
+            if dur:
+                meta = meta.replace("完整时长：", "时长：")
+            note = _YT_NOTE.format(url=yt_url)
+        elif preview:
             dest = await self._download_preview(client, preview, out_dir, track_id, max_file_bytes, title)
             item = MediaItem(path=dest, duration=30, thumbnail=thumb, kind="audio")
             note = _PREVIEW_NOTE
@@ -153,6 +225,65 @@ class AppleMusicDownloader(ApplePodcastsDownloader):
             source=self.name,
             items=[item],
         )
+
+    def _yt_opts(self, out_dir: Path) -> dict:
+        opts = self._yt._build_opts(out_dir, lambda d: None)
+        opts.pop("writethumbnail", None)
+        opts.pop("progress_hooks", None)
+        opts.pop("merge_output_format", None)
+        opts["format"] = "bestaudio[ext=m4a]/bestaudio/best"
+        opts["outtmpl"] = str(out_dir / "%(id)s.%(ext)s")
+        return opts
+
+    def _yt_search(self, query: str, out_dir: Path) -> list:
+        import yt_dlp
+
+        with yt_dlp.YoutubeDL(self._yt_opts(out_dir)) as ydl:
+            info = ydl.extract_info(f"ytsearch{_YT_SEARCH_N}:{query}", download=False)
+        return [e for e in ((info or {}).get("entries") or []) if e]
+
+    def _yt_download(self, url: str, out_dir: Path, track_id: str) -> Path:
+        import yt_dlp
+
+        opts = self._yt_opts(out_dir)
+        opts["outtmpl"] = str(out_dir / f"apple_music_{track_id}_yt.%(ext)s")
+        opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}]
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.extract_info(url, download=True)
+        dest = out_dir / f"apple_music_{track_id}_yt.m4a"
+        if not dest.exists():
+            raise DownloadError("yt-dlp produced no audio file")
+        return dest
+
+    async def _try_youtube(self, info: dict, out_dir: Path, track_id: str, max_file_bytes):
+        """(path, youtube_url, duration) or None -> caller falls back to the official preview."""
+        title, artist = info.get("trackName") or "", info.get("artistName") or ""
+        ms = info.get("trackTimeMillis")
+        target = int(ms) // 1000 if isinstance(ms, (int, float)) and ms else None
+        cands = await asyncio.to_thread(self._yt_search, f"{artist} {title}".strip(), out_dir)
+        pool = list(cands)
+        while pool:
+            best = pick_candidate(pool, title, target)
+            if not best:
+                break
+            pool.remove(best)
+            size = best.get("filesize") or best.get("filesize_approx")
+            if max_file_bytes and size and size > max_file_bytes:
+                log.warning("apple music youtube candidate too large (%s > %s): %s", size, max_file_bytes, best.get("webpage_url"))
+                continue
+            url = best.get("webpage_url") or best.get("original_url") or (
+                f"https://www.youtube.com/watch?v={best['id']}" if best.get("id") else None)
+            if not url:
+                continue
+            log.info("apple music youtube match: %s (%ss) %s", best.get("title"), best.get("duration"), url)
+            dest = await asyncio.to_thread(self._yt_download, url, out_dir, track_id)
+            if max_file_bytes and dest.stat().st_size > max_file_bytes:
+                log.warning("apple music youtube audio exceeds max size, falling back: %s", url)
+                dest.unlink(missing_ok=True)
+                return None
+            return dest, url, int(best.get("duration") or 0) or None
+        log.warning("apple music: no suitable YouTube candidate for %s - %s", artist, title)
+        return None
 
     async def _download_preview(self, client, audio_url: str, out_dir: Path, track_id: str, max_file_bytes, title) -> Path:
         # Apple serves previews as audio/x-m4p; always store as .m4a.

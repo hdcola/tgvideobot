@@ -36,9 +36,11 @@ def handler(calls=None, track=TRACK, results=None, size=1000, head_len=None):
     return h
 
 
-async def run(h, tmp_path, url=URL, **kw):
+async def run(h, tmp_path, url=URL, dl=None, youtube_fallback=False, **kw):
     async with httpx.AsyncClient(transport=httpx.MockTransport(h), follow_redirects=True) as c:
-        return await AppleMusicDownloader(client=c).download(url, tmp_path, **kw)
+        d = dl or AppleMusicDownloader(client=c, youtube_fallback=youtube_fallback)
+        d._client = c
+        return await d.download(url, tmp_path, **kw)
 
 
 def test_can_handle_and_registry():
@@ -106,3 +108,75 @@ def test_rich_audio_block(tmp_path):
     files = {}
     AiohttpSession().prepare_value(rm, bot=MagicMock(), files=files, _dumps_json=False)
     assert len(files) == 1
+
+
+CANDS = [
+    {"id": "a", "title": "糯米Nomi - 不被允许哭泣的鸟 Live", "duration": 206, "webpage_url": "https://youtu.be/a"},
+    {"id": "b", "title": "不被允许哭泣的鸟 cover 翻唱", "duration": 205, "webpage_url": "https://youtu.be/b"},
+    {"id": "c", "title": "糯米Nomi 歌曲合集 1 hour", "duration": 3600, "webpage_url": "https://youtu.be/c"},
+    {"id": "d", "title": "糯米Nomi - 不被允许哭泣的鸟- (Official Audio)", "duration": 207, "webpage_url": "https://youtu.be/d"},
+    {"id": "e", "title": "不被允许哭泣的鸟- short", "duration": 15, "webpage_url": "https://youtu.be/e"},
+]
+
+
+def test_pick_candidate():
+    from tgvideobot.downloaders.apple_music import pick_candidate
+    assert pick_candidate(CANDS, "不被允许哭泣的鸟-", 205)["id"] == "d"
+    assert pick_candidate([CANDS[2], CANDS[4]], "不被允许哭泣的鸟-", 205) is None
+
+
+def _yt_dl(search, calls):
+    d = AppleMusicDownloader(youtube_fallback=True)
+
+    def fake_search(q, out_dir):
+        calls.append(("search", q))
+        if isinstance(search, Exception):
+            raise search
+        return search
+
+    def fake_dl(url, out_dir, track_id):
+        calls.append(("dl", url))
+        p = out_dir / f"apple_music_{track_id}_yt.m4a"
+        p.write_bytes(b"y" * 500)
+        return p
+
+    d._yt_search, d._yt_download = fake_search, fake_dl
+    return d
+
+
+async def test_youtube_success(tmp_path):
+    calls = []
+    r = await run(handler(), tmp_path, dl=_yt_dl(CANDS, calls))
+    assert calls == [("search", "糯米Nomi 不被允许哭泣的鸟-"), ("dl", "https://youtu.be/d")]
+    it = r.items[0]
+    assert it.kind == "audio" and it.path.read_bytes() == b"y" * 500 and it.thumbnail.read_bytes() == b"jpg"
+    assert r.title == "不被允许哭泣的鸟-" and r.author == "糯米Nomi"
+    assert "音频来源：YouTube 公开搜索匹配（https://youtu.be/d）" in r.text
+    assert "专辑：专辑X" in r.text and "30 秒" not in r.text
+
+
+@pytest.mark.parametrize("search", [[], [CANDS[2]], RuntimeError("boom")])
+async def test_youtube_fallback_to_preview(tmp_path, search):
+    calls = []
+    r = await run(handler(), tmp_path, dl=_yt_dl(search, calls))
+    assert r.items[0].duration == 30 and r.items[0].path.read_bytes() == b"a" * 1000
+    assert "30 秒官方试听" in r.text and "YouTube" not in r.text
+
+
+async def test_youtube_too_large_falls_back(tmp_path):
+    calls = []
+    big = [dict(CANDS[3], filesize=10_000)]
+    r = await run(handler(), tmp_path, dl=_yt_dl(big, calls), max_file_bytes=5000)
+    assert ("dl", "https://youtu.be/d") not in calls and r.items[0].duration == 30
+
+
+async def test_youtube_disabled_no_search(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(AppleMusicDownloader, "_yt_search", lambda *a: called.append(1) or CANDS)
+    r = await run(handler(), tmp_path, youtube_fallback=False)
+    assert not called and r.items[0].duration == 30
+
+
+def test_registry_passes_flag():
+    reg = build_registry(Settings(_env_file=None, BOT_TOKEN="x", APPLE_MUSIC_YOUTUBE_FALLBACK=False))
+    assert next(c for c in reg.candidates(URL) if c.name == "apple-music").youtube_fallback is False

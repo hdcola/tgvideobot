@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     YTDLP_JS_RUNTIMES: Optional[str] = None
     YTDLP_RETRIES: int = 3
     YTDLP_FRAGMENT_RETRIES: int = 5
+    APPLE_MUSIC_YOUTUBE_FALLBACK: bool = True
     DOUYIN_BACKEND: Literal["local", "api"] = "local"
     DOUYIN_API_URL: Optional[str] = None
     DOUYIN_API_KEY: Optional[str] = None
