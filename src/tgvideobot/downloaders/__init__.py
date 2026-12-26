@@ -49,7 +49,8 @@ def build_registry(s: Settings) -> DownloaderRegistry:
             **kw,
         )
     )
-    reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE, **kw))
-    # X/Twitter fallback: only tried after yt-dlp fails (e.g. guest/activate.json 403)
+    # X/Twitter: fxtwitter first (full Note Tweet text; yt-dlp truncates title to 81 chars),
+    # falls back to yt-dlp on failure
     reg.register(FxTwitterDownloader())
+    reg.register(YtDlpDownloader(s.YTDLP_COOKIES_FILE, **kw))
     return reg

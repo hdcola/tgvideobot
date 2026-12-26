@@ -106,7 +106,7 @@ async def test_too_large_estimate_and_actual(tmp_path):
 async def test_registry_order_and_fallback():
     reg = build_registry(Settings(BOT_TOKEN="t"))
     names = [type(d) for d in reg.candidates(URL)]
-    assert names.index(YtDlpDownloader) < names.index(FxTwitterDownloader)
+    assert names.index(FxTwitterDownloader) < names.index(YtDlpDownloader)
     assert FxTwitterDownloader not in [type(d) for d in reg.candidates("https://youtube.com/watch?v=1")]
 
 
