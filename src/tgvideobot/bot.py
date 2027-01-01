@@ -165,17 +165,16 @@ def build_router(s: Settings, pipeline_getter) -> Router:
                 lines.append(f"replied_user_id: {uid}")
             elif hint:
                 lines.append(hint)
-        await m.answer("\n".join(lines), **_thread_kwargs(thread_id))
+        await m.answer("\n".join(lines))
 
     async def _toggle(m: Message, command: CommandObject, add: bool):
         if m.from_user and m.from_user.is_bot:
             return
         private = m.chat.type == "private"
         admins = s.effective_admin_user_ids
-        thread_id = getattr(m, "message_thread_id", None)
 
         async def say(text: str):
-            await m.answer(text, **_thread_kwargs(thread_id))
+            await m.answer(text)
 
         if not admins:
             if private:
@@ -222,11 +221,10 @@ def build_router(s: Settings, pipeline_getter) -> Router:
             return
         private = m.chat.type == "private"
         admins = s.effective_admin_user_ids
-        thread_id = getattr(m, "message_thread_id", None)
         name = "allowuser" if add else "disallowuser"
 
         async def say(text: str):
-            await m.answer(text, **_thread_kwargs(thread_id))
+            await m.answer(text)
 
         if not admins:
             if private:
@@ -268,7 +266,6 @@ def build_router(s: Settings, pipeline_getter) -> Router:
         if m.from_user and m.from_user.is_bot:
             return
         private = m.chat.type == "private"
-        thread_id = getattr(m, "message_thread_id", None)
         admins = s.effective_admin_user_ids
         if not m.from_user or m.from_user.id not in admins:
             if private:
@@ -291,13 +288,12 @@ def build_router(s: Settings, pipeline_getter) -> Router:
                 "（全部为空 = 公开模式）" if not s.all_allowed_users and not s.all_allowed_chats else "",
             ]
         ).rstrip()
-        await m.answer(text, **_thread_kwargs(thread_id))
+        await m.answer(text)
 
     @router.message(Command("help"))
     async def help_cmd(m: Message):
         if m.from_user and m.from_user.is_bot:
             return
-        thread_id = getattr(m, "message_thread_id", None)
         if not allowed(m):
             if denied_reply(m):
                 await m.answer("⛔ Not authorized.")
@@ -321,7 +317,7 @@ def build_router(s: Settings, pipeline_getter) -> Router:
                 "/disallowuser [user_id] — 取消用户授权",
                 "/allowlist — 查看当前白名单与管理员列表",
             ]
-        await m.answer("\n".join(lines), **_thread_kwargs(thread_id))
+        await m.answer("\n".join(lines))
 
     @router.message(Command("start"))
     async def start(m: Message):

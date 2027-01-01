@@ -73,7 +73,7 @@ async def test_id_always_available(monkeypatch, tmp_path):
     await handler(s, "show_id")(m)
     t = text(m)
     assert "-100" in t and "user_id: 1" in t and "message_thread_id: 5" in t
-    assert m.answer.call_args.kwargs["message_thread_id"] == 5
+    assert "message_thread_id" not in m.answer.call_args.kwargs
     m = msg(is_bot=True)
     await handler(s, "show_id")(m)
     m.answer.assert_not_called()
@@ -246,7 +246,42 @@ async def test_help_tiers(monkeypatch, tmp_path):
     m = msg(user=2, thread=3)
     await handler(s, "help_cmd")(m)
     assert "/status" in text(m) and "/allowuser" not in text(m)
-    assert m.answer.call_args.kwargs["message_thread_id"] == 3
+    assert "message_thread_id" not in m.answer.call_args.kwargs
     m = msg(user=1)
     await handler(s, "help_cmd")(m)
     assert "管理员命令" in text(m) and "/allowlist" in text(m) and "/disallowuser" in text(m)
+
+
+# Regression: Message.answer/reply auto-fill message_thread_id in aiogram 3;
+# passing it again raised "multiple values for keyword argument".
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("allowuser", "123"),
+        ("disallowuser", "123"),
+        ("allow", None),
+        ("disallow", None),
+        ("allowlist", None),
+        ("show_id", None),
+        ("help_cmd", None),
+    ],
+)
+async def test_no_duplicate_thread_id_in_shortcuts(monkeypatch, tmp_path, name, args):
+    s = mk(
+        monkeypatch,
+        tmp_path,
+        ALLOWED_USER_IDS="1",
+        ALLOWED_USERS_FILE=str(tmp_path / "users.json"),
+    )
+    m = msg(user=1, thread=42)
+    m.reply = AsyncMock()
+    h = handler(s, name)
+    if name in ("allowlist", "show_id", "help_cmd"):
+        await h(m)
+    else:
+        await h(m, cmd(args))
+    calls = m.answer.call_args_list + m.reply.call_args_list
+    assert calls, "handler sent no reply"
+    for c in calls:
+        assert "message_thread_id" not in c.kwargs
