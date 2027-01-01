@@ -26,6 +26,7 @@ services:
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
       TELEGRAM_LOCAL: "1"
     volumes:
+      - ./data/telegram-bot-api:/var/lib/telegram-bot-api
       - ./data/downloads:/app/data/downloads
     ports:
       - "127.0.0.1:8081:8081"
