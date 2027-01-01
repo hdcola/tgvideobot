@@ -93,14 +93,20 @@ python -m tgvideobot.main
 
 合并音视频流需要 `ffmpeg`；YouTube 还需要 JS runtime（`deno` 或 `node`）。
 
-### Docker
+### Docker（一键 Compose 部署，GHCR 镜像）
 
 ```bash
-cp .env.example .env   # 填写 BOT_TOKEN
-docker compose up -d --build
+cp .env.example .env   # 填 BOT_TOKEN
+docker compose up -d   # 直接拉取 ghcr.io/hdcola/tgvideobot:latest（amd64 + arm64）
 ```
 
-镜像已内置 `ffmpeg`。如需 Local Bot API Server，参考 `docker-compose.yml` 中被注释的配置块：设置 `BOT_API_BASE_URL` 与 `BOT_API_LOCAL_MODE=true`，并让两个容器在相同路径挂载共享卷（`DOWNLOAD_DIR` 放在其中）。
+使用 Local Bot API Server（上传上限 2GB；在 `.env` 设置 `BOT_API_BASE_URL=http://telegram-bot-api:8081`、`BOT_API_LOCAL_MODE=true`、`TELEGRAM_API_ID`、`TELEGRAM_API_HASH`）：
+
+```bash
+docker compose --profile local-api up -d
+```
+
+镜像自带 `ffmpeg`、`ffprobe`、`nodejs` 与 `yt-dlp-ejs`，开箱即用。`./data` 挂载到 `/app/data`（白名单 + 下载目录）；两个容器以同一路径共享 `/app/data/downloads`。
 
 ## 配置概览
 

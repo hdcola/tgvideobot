@@ -1,27 +1,34 @@
+# One-click deploy: cp .env.example .env (set BOT_TOKEN) && docker compose up -d
+# With Local Bot API Server (uploads up to 2GB): docker compose --profile local-api up -d
 services:
   tgvideobot:
-    build: .
-    env_file: .env
+    image: ghcr.io/hdcola/tgvideobot:latest
     restart: unless-stopped
+    env_file: .env
+    environment:
+      DOWNLOAD_DIR: /app/data/downloads
+      ALLOWED_CHATS_FILE: /app/data/allowed_chats.json
+      ALLOWED_USERS_FILE: /app/data/allowed_users.json
     volumes:
+      # Persists allowed_chats.json, allowed_users.json and downloads
       - ./data:/app/data
-      # Shared volume with Local Bot API Server (needed when BOT_API_LOCAL_MODE=true;
-      # must be mounted at the SAME path in both containers):
-      # - tgdata:/var/lib/telegram-bot-api
-    # depends_on: [telegram-bot-api]
 
-  # --- Optional: Local Bot API Server (uploads up to 2GB) ---
-  # Set in .env: BOT_API_BASE_URL=http://telegram-bot-api:8081, BOT_API_LOCAL_MODE=true
-  # and DOWNLOAD_DIR=/var/lib/telegram-bot-api/downloads (shared path)
-  # telegram-bot-api:
-  #   image: aiogram/telegram-bot-api:latest
-  #   environment:
-  #     TELEGRAM_API_ID: ${TELEGRAM_API_ID}
-  #     TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
-  #     TELEGRAM_LOCAL: "1"
-  #   volumes:
-  #     - tgdata:/var/lib/telegram-bot-api
-  #   restart: unless-stopped
+  # --- Optional: Local Bot API Server (profile "local-api") ---
+  # In .env set: BOT_API_BASE_URL=http://telegram-bot-api:8081 and BOT_API_LOCAL_MODE=true
+  # plus TELEGRAM_API_ID / TELEGRAM_API_HASH (from https://my.telegram.org).
+  # The downloads dir is mounted at the SAME path in both containers so --local file paths match.
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    profiles: ["local-api"]
+    restart: unless-stopped
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+      TELEGRAM_LOCAL: "1"
+    volumes:
+      - ./data/downloads:/app/data/downloads
+    ports:
+      - "127.0.0.1:8081:8081"
 
   # --- Plan 3: Douyin parsing sidecar (Evil0ctal/Douyin_TikTok_Download_API v5 "dtk") ---
   # NOT defined here: dtk is a multi-service stack (api + worker + postgres + redis, plus the
@@ -34,6 +41,3 @@ services:
   #      API key with scope `douyin:read` (console > API keys).
   # Then in this bot's .env: DOUYIN_BACKEND=api, DOUYIN_API_URL=http://host.docker.internal:8000
   # (or put the bot on the same docker network and use http://api:8000), DOUYIN_API_KEY=dtk_...
-
-# volumes:
-#   tgdata:

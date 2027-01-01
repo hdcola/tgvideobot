@@ -93,14 +93,20 @@ python -m tgvideobot.main
 
 `ffmpeg` is required to merge streams. YouTube additionally needs a JS runtime (`deno` or `node`).
 
-### Docker
+### Docker (one-click Compose, GHCR image)
 
 ```bash
 cp .env.example .env   # set BOT_TOKEN
-docker compose up -d --build
+docker compose up -d   # pulls ghcr.io/hdcola/tgvideobot:latest (amd64 + arm64)
 ```
 
-The image already includes `ffmpeg`. For the Local Bot API Server, see the commented block in `docker-compose.yml`: set `BOT_API_BASE_URL` and `BOT_API_LOCAL_MODE=true`, and mount a shared volume at the same path in both containers (put `DOWNLOAD_DIR` inside it).
+With the Local Bot API Server (uploads up to 2GB; set `BOT_API_BASE_URL=http://telegram-bot-api:8081`, `BOT_API_LOCAL_MODE=true`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` in `.env`):
+
+```bash
+docker compose --profile local-api up -d
+```
+
+The image ships with `ffmpeg`, `ffprobe`, `nodejs` and `yt-dlp-ejs`, so it works out of the box. `./data` is mounted at `/app/data` (allowlists + downloads); both containers share `/app/data/downloads` at the same path.
 
 ## Configuration overview
 

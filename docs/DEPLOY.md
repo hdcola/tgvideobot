@@ -90,32 +90,38 @@ python -m tgvideobot.main
 
 系统依赖：`ffmpeg`（yt-dlp 合并音视频流必需）；YouTube 还需 `node` 或 `deno`（见排障）。
 
-### Docker
+### Docker（一键 Docker Compose 部署，GHCR 镜像）
+
+镜像 `ghcr.io/hdcola/tgvideobot:latest`（`linux/amd64` + `linux/arm64`）由 GitHub Actions 自动构建发布，无需本地构建：
 
 ```bash
 cp .env.example .env        # 填 BOT_TOKEN
-docker compose up -d --build
+docker compose up -d
 docker compose logs -f tgvideobot
 ```
 
-镜像已含 `ffmpeg`。`./data` 挂载到 `/app/data`。
+镜像自带 `ffmpeg`、`ffprobe`、`nodejs` 与 `yt-dlp-ejs`（YouTube JS Challenge Solver），开箱即用。`./data` 挂载到 `/app/data`，持久化 `allowed_chats.json`、`allowed_users.json` 与 `downloads`。升级：`docker compose pull && docker compose up -d`。
 
 ## 3. 部署方式二：Local Bot API Server（突破 50MB → 2GB）
 
 官方 Bot API 上传上限 50MB；自建 Local Bot API Server 可到 2000MB。
 
 1. 在 <https://my.telegram.org> 申请 `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`。
-2. 取消 `docker-compose.yml` 中 `telegram-bot-api` 服务、`depends_on` 与 `tgdata` 卷的注释，并把 `tgdata` 同时挂载到两个容器的**同一路径** `/var/lib/telegram-bot-api`。
-3. `.env`：
+2. `.env`：
    ```env
    BOT_API_BASE_URL=http://telegram-bot-api:8081
    BOT_API_LOCAL_MODE=true
-   DOWNLOAD_DIR=/var/lib/telegram-bot-api/downloads
+   TELEGRAM_API_ID=...
+   TELEGRAM_API_HASH=...
    # MAX_UPLOAD_SIZE_MB 留空即自动为 2000
    ```
-4. `docker compose up -d --build`。
+3. 一键启动（连同 Local Bot API Server）：
+   ```bash
+   docker compose --profile local-api up -d
+   ```
+   `docker-compose.yml` 已让两个容器以同一路径 `/app/data/downloads` 共享下载目录（`./data/downloads`），Bot API 仅监听 `127.0.0.1:8081`。
 
-> **共享卷必须同路径挂载**：`BOT_API_LOCAL_MODE=true` 时，Bot 把文件的本地**绝对路径**交给 Bot API Server 读取，因此两个容器里该路径必须完全一致，且 `DOWNLOAD_DIR` 必须位于共享卷内，否则会报文件不存在。
+> **共享卷必须同路径挂载**：`BOT_API_LOCAL_MODE=true` 时，Bot 把文件的本地**绝对路径**交给 Bot API Server 读取，因此两个容器里该路径必须完全一致，且 `DOWNLOAD_DIR`（`/app/data/downloads`）必须位于共享目录内，否则会报文件不存在。
 >
 > 切换到 Local Bot API 之前，建议先对官方服务器调用一次 `logOut`（Bot 只能同时注册在一个 Bot API 服务器上）。
 
