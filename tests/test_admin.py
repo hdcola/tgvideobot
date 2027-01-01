@@ -72,7 +72,12 @@ async def test_id_always_available(monkeypatch, tmp_path):
     m = msg(user=1, chat=-100, thread=5)
     await handler(s, "show_id")(m)
     t = text(m)
-    assert "-100" in t and "user_id: 1" in t and "message_thread_id: 5" in t
+    assert "chat_id: -100\n" in t  # short non-supergroup id stays plain
+    assert 'user_id: <a href="tg://user?id=1">1</a>' in t and "message_thread_id: 5" in t
+    assert m.answer.call_args.kwargs["parse_mode"] == "HTML"
+    m = msg(user=1, chat=-1001234567890)
+    await handler(s, "show_id")(m)
+    assert '<a href="https://t.me/c/1234567890/1">-1001234567890</a>' in text(m)
     assert "message_thread_id" not in m.answer.call_args.kwargs
     m = msg(is_bot=True)
     await handler(s, "show_id")(m)
@@ -216,10 +221,10 @@ async def test_id_shows_replied(monkeypatch, tmp_path):
     s = mk(monkeypatch, tmp_path, **mku(tmp_path))
     m = reply_msg(msg(), from_id=42)
     await handler(s, "show_id")(m)
-    assert "replied_user_id: 42" in text(m)
+    assert 'replied_user_id: <a href="tg://user?id=42">42</a>' in text(m)
     m = reply_msg(msg(), from_id=1, origin=origin_user(77))
     await handler(s, "show_id")(m)
-    assert "replied_user_id: 77" in text(m)
+    assert 'replied_user_id: <a href="tg://user?id=77">77</a>' in text(m)
     m = reply_msg(msg(), from_id=1, origin=MagicMock(spec=MessageOriginHiddenUser))
     await handler(s, "show_id")(m)
     assert "转发隐私" in text(m)
@@ -285,3 +290,48 @@ async def test_no_duplicate_thread_id_in_shortcuts(monkeypatch, tmp_path, name, 
     assert calls, "handler sent no reply"
     for c in calls:
         assert "message_thread_id" not in c.kwargs
+
+
+def test_link_helpers():
+    from tgvideobot.bot import _chat_link, _user_link
+
+    assert _user_link(5) == '<a href="tg://user?id=5">5</a>'
+    assert _chat_link(-1001234567890) == '<a href="https://t.me/c/1234567890/1">-1001234567890</a>'
+    assert _chat_link(-100) == "-100" and _chat_link(-555) == "-555" and _chat_link(12) == "12"
+
+
+async def test_admin_replies_use_html_links(monkeypatch, tmp_path):
+    s = mk(monkeypatch, tmp_path, ALLOWED_USER_IDS="1", ALLOWED_CHAT_IDS="-1009876543210")
+    m = msg(user=1)
+    await handler(s, "allowuser")(m, cmd("123"))
+    assert '<a href="tg://user?id=123">123</a>' in text(m)
+    assert m.answer.call_args.kwargs["parse_mode"] == "HTML"
+    await handler(s, "disallowuser")(m, cmd("123"))
+    assert '<a href="tg://user?id=123">123</a>' in text(m)
+    await handler(s, "allow")(m, cmd("-1001234567890"))
+    assert 'href="https://t.me/c/1234567890/1"' in text(m)
+    assert m.answer.call_args.kwargs["parse_mode"] == "HTML"
+    await handler(s, "disallow")(m, cmd("-1001234567890"))
+    assert 'href="https://t.me/c/1234567890/1"' in text(m)
+    await handler(s, "allowuser")(m, cmd("abc"))
+    assert m.answer.call_args.kwargs["parse_mode"] == "HTML"
+    await handler(s, "allowuser")(m, cmd(None))
+    assert "&lt;user_id&gt;" in text(m)
+    await handler(s, "allowlist")(m)
+    t = text(m)
+    assert '<a href="tg://user?id=1">1</a>' in t
+    assert 'href="https://t.me/c/9876543210/1"' in t
+    assert m.answer.call_args.kwargs["parse_mode"] == "HTML"
+
+
+async def test_html_fallback_to_plain(monkeypatch, tmp_path):
+    from aiogram.exceptions import TelegramBadRequest
+
+    s = mk(monkeypatch, tmp_path, ALLOWED_USER_IDS="1")
+    m = msg(user=1)
+    m.answer = AsyncMock(side_effect=[TelegramBadRequest(method=MagicMock(), message="bad"), None])
+    await handler(s, "allowlist")(m)
+    assert m.answer.call_count == 2
+    plain = m.answer.call_args_list[1]
+    assert "<a" not in plain.args[0] and "管理员: 1" in plain.args[0]
+    assert "message_thread_id" not in plain.kwargs

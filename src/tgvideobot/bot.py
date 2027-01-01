@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import html
 import logging
+import re
 from typing import Optional
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -99,6 +100,26 @@ def resolve_target_user(m: Message, arg: str) -> tuple[Optional[int], Optional[s
     return _reply_target(m)
 
 
+def _user_link(user_id: int) -> str:
+    return f'<a href="tg://user?id={user_id}">{user_id}</a>'
+
+
+def _chat_link(chat_id: int) -> str:
+    sid = str(chat_id)
+    if chat_id < 0 and sid.startswith("-100") and len(sid) > 4:
+        return f'<a href="https://t.me/c/{sid[4:]}/1">{chat_id}</a>'
+    return sid
+
+
+async def _answer_html(m: Message, text: str) -> None:
+    """Send HTML text; if Telegram rejects it (e.g. unknown tg://user link), fall back to plain text."""
+    try:
+        await m.answer(text, parse_mode="HTML")
+    except TelegramBadRequest as e:
+        log.warning("HTML reply rejected, falling back to plain text: %s", e)
+        await m.answer(html.unescape(re.sub(r"<[^>]+>", "", text)), parse_mode=None)
+
+
 def _thread_kwargs(thread_id: Optional[int]) -> dict:
     return {"message_thread_id": thread_id} if thread_id is not None else {}
 
@@ -155,17 +176,20 @@ def build_router(s: Settings, pipeline_getter) -> Router:
     async def show_id(m: Message):
         if m.from_user and m.from_user.is_bot:
             return
-        lines = [f"chat_id: {m.chat.id}", f"user_id: {m.from_user.id if m.from_user else 'unknown'}"]
+        lines = [
+            f"chat_id: {_chat_link(m.chat.id)}",
+            f"user_id: {_user_link(m.from_user.id) if m.from_user else 'unknown'}",
+        ]
         thread_id = getattr(m, "message_thread_id", None)
         if thread_id is not None:
-            lines.append(f"message_thread_id: {thread_id}")
+            lines.append(f"message_thread_id: {html.escape(str(thread_id))}")
         if getattr(m, "reply_to_message", None) is not None:
             uid, hint = _reply_target(m)
             if uid is not None:
-                lines.append(f"replied_user_id: {uid}")
+                lines.append(f"replied_user_id: {_user_link(uid)}")
             elif hint:
-                lines.append(hint)
-        await m.answer("\n".join(lines))
+                lines.append(html.escape(hint))
+        await _answer_html(m, "\n".join(lines))
 
     async def _toggle(m: Message, command: CommandObject, add: bool):
         if m.from_user and m.from_user.is_bot:
@@ -174,7 +198,7 @@ def build_router(s: Settings, pipeline_getter) -> Router:
         admins = s.effective_admin_user_ids
 
         async def say(text: str):
-            await m.answer(text)
+            await _answer_html(m, text)
 
         if not admins:
             if private:
@@ -189,24 +213,24 @@ def build_router(s: Settings, pipeline_getter) -> Router:
             try:
                 target = int(arg.split()[0])
             except ValueError:
-                await say("用法：/allow [chat_id] 或 /disallow [chat_id]")
+                await say(html.escape("用法：/allow [chat_id] 或 /disallow [chat_id]"))
                 return
         else:
             target = m.chat.id
         if add:
             if target in s.ALLOWED_CHAT_IDS:
-                await say(f"✅ {target} 已在 ALLOWED_CHAT_IDS 中")
+                await say(f"✅ {_chat_link(target)} 已在 ALLOWED_CHAT_IDS 中")
             elif s.chat_store.add(target):
-                await say(f"✅ 已授权 {target}")
+                await say(f"✅ 已授权 {_chat_link(target)}")
             else:
-                await say(f"✅ {target} 已授权")
+                await say(f"✅ {_chat_link(target)} 已授权")
         else:
             if target in s.ALLOWED_CHAT_IDS:
                 await say("该群来自环境变量 ALLOWED_CHAT_IDS，需修改 .env 并重启移除")
             elif s.chat_store.remove(target):
-                await say(f"🗑️ 已取消授权 {target}")
+                await say(f"🗑️ 已取消授权 {_chat_link(target)}")
             else:
-                await say(f"{target} 不在动态授权列表中")
+                await say(f"{_chat_link(target)} 不在动态授权列表中")
 
     @router.message(Command("allow"))
     async def allow(m: Message, command: CommandObject):
@@ -224,7 +248,7 @@ def build_router(s: Settings, pipeline_getter) -> Router:
         name = "allowuser" if add else "disallowuser"
 
         async def say(text: str):
-            await m.answer(text)
+            await _answer_html(m, text)
 
         if not admins:
             if private:
@@ -236,22 +260,22 @@ def build_router(s: Settings, pipeline_getter) -> Router:
             return
         target, err = resolve_target_user(m, command.args or "")
         if target is None:
-            await say(err or USER_USAGE.format(cmd=name))
+            await say(html.escape(err or USER_USAGE.format(cmd=name)))
             return
         if add:
             if target in s.ALLOWED_USER_IDS:
-                await say(f"✅ {target} 已在 ALLOWED_USER_IDS 中")
+                await say(f"✅ {_user_link(target)} 已在 ALLOWED_USER_IDS 中")
             elif s.user_store.add(target):
-                await say(f"✅ 已授权用户 {target}")
+                await say(f"✅ 已授权用户 {_user_link(target)}")
             else:
-                await say(f"✅ 用户 {target} 已在动态授权列表中")
+                await say(f"✅ 用户 {_user_link(target)} 已在动态授权列表中")
         else:
             if target in s.ALLOWED_USER_IDS:
                 await say("该用户来自环境变量 ALLOWED_USER_IDS，需修改 .env 并重启移除")
             elif s.user_store.remove(target):
-                await say(f"🗑️ 已取消用户授权 {target}")
+                await say(f"🗑️ 已取消用户授权 {_user_link(target)}")
             else:
-                await say(f"{target} 不在动态授权列表中")
+                await say(f"{_user_link(target)} 不在动态授权列表中")
 
     @router.message(Command("allowuser"))
     async def allowuser(m: Message, command: CommandObject):
@@ -272,8 +296,8 @@ def build_router(s: Settings, pipeline_getter) -> Router:
                 await m.answer("⛔ 无权限")
             return
 
-        def fmt(ids) -> str:
-            return ", ".join(str(i) for i in sorted(ids)) or "（空）"
+        def fmt(ids, link=_user_link) -> str:
+            return ", ".join(link(i) for i in sorted(ids)) or "（空）"
 
         text = "\n".join(
             [
@@ -282,13 +306,13 @@ def build_router(s: Settings, pipeline_getter) -> Router:
                 "",
                 f"静态用户 (.env): {fmt(s.ALLOWED_USER_IDS)}",
                 f"动态用户 (JSON): {fmt(s.user_store.ids)}",
-                f"静态群 (.env): {fmt(s.ALLOWED_CHAT_IDS)}",
-                f"动态群 (JSON): {fmt(s.chat_store.ids)}",
+                f"静态群 (.env): {fmt(s.ALLOWED_CHAT_IDS, _chat_link)}",
+                f"动态群 (JSON): {fmt(s.chat_store.ids, _chat_link)}",
                 "",
                 "（全部为空 = 公开模式）" if not s.all_allowed_users and not s.all_allowed_chats else "",
             ]
         ).rstrip()
-        await m.answer(text)
+        await _answer_html(m, text)
 
     @router.message(Command("help"))
     async def help_cmd(m: Message):
