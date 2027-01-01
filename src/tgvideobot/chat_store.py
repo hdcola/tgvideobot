@@ -9,8 +9,8 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 
-class ChatStore:
-    """Dynamically authorized chat ids persisted in a JSON file (atomic writes)."""
+class DynamicIdStore:
+    """Dynamically authorized ids (chats or users) persisted in a JSON file (atomic writes)."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -45,23 +45,35 @@ class ChatStore:
     def ids(self) -> set[int]:
         return set(self._ids)
 
-    def __contains__(self, chat_id: object) -> bool:
-        return chat_id in self._ids
+    def __contains__(self, item_id: object) -> bool:
+        return item_id in self._ids
 
     def __len__(self) -> int:
         return len(self._ids)
 
-    def add(self, chat_id: int) -> bool:
+    def add(self, item_id: int) -> bool:
         """Returns True if newly added."""
-        if chat_id in self._ids:
+        if item_id in self._ids:
             return False
-        self._ids.add(chat_id)
+        self._ids.add(item_id)
         self._save()
         return True
 
-    def remove(self, chat_id: int) -> bool:
-        if chat_id not in self._ids:
+    def remove(self, item_id: int) -> bool:
+        if item_id not in self._ids:
             return False
-        self._ids.discard(chat_id)
+        self._ids.discard(item_id)
         self._save()
         return True
+
+
+class DynamicChatStore(DynamicIdStore):
+    """Dynamically authorized chat ids."""
+
+
+class DynamicUserStore(DynamicIdStore):
+    """Dynamically authorized user ids."""
+
+
+# Backward-compatible alias
+ChatStore = DynamicChatStore

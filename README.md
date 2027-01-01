@@ -56,6 +56,10 @@ Separate download and upload queues with bounded workers: `DOWNLOAD_CONCURRENCY`
 | `/id` | Always available: shows chat id, your user id and topic `message_thread_id` |
 | `/allow` | Admins only: authorize the current group, or remotely `/allow -1001234567890` |
 | `/disallow` | Admins only: revoke a group |
+| `/allowuser` | Admins only: authorize a user by `/allowuser <user_id>`, by replying to their message, or by replying to a forwarded message |
+| `/disallowuser` | Admins only: revoke a dynamically authorized user |
+| `/allowlist` | Admins only: show static (`.env`) and dynamic whitelists plus admins |
+| `/help` | Common commands; admins also see the admin commands |
 
 - Config: `ADMIN_USER_IDS`, `ALLOWED_USER_IDS`, `ALLOWED_CHAT_IDS`. Groups authorized with `/allow` are persisted to `data/allowed_chats.json`. Groups listed in `ALLOWED_CHAT_IDS` can only be removed by editing `.env`.
 - If `ADMIN_USER_IDS` is empty it falls back to `ALLOWED_USER_IDS`; both empty disables the commands.
@@ -110,6 +114,7 @@ The image already includes `ffmpeg`. For the Local Bot API Server, see the comme
 | `ALLOWED_CHAT_IDS` | empty | Chat/group ids (may be negative) |
 | `ADMIN_USER_IDS` | empty | Users allowed to run `/allow` / `/disallow` |
 | `ALLOWED_CHATS_FILE` | `data/allowed_chats.json` | Groups authorized at runtime |
+| `ALLOWED_USERS_FILE` | `data/allowed_users.json` | Users authorized at runtime via `/allowuser` (never become admins) |
 | `EXTRA_SUPPORTED_DOMAINS` | empty | Extra domains to auto-download |
 | `DOWNLOAD_DIR` | `./data/downloads` | Per-job subdirectories are created here |
 | `DOWNLOAD_CONCURRENCY` | `2` | Download workers |

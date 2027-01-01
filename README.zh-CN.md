@@ -56,6 +56,10 @@
 | `/id` | 始终可用：显示 chat id、你的 user id 以及话题 `message_thread_id` |
 | `/allow` | 仅管理员：授权当前群，或远程 `/allow -1001234567890` |
 | `/disallow` | 仅管理员：撤销群授权 |
+| `/allowuser` | 仅管理员：`/allowuser <user_id>`，或 Reply 对方消息 / Reply 转发消息自动识别并授权用户 |
+| `/disallowuser` | 仅管理员：取消动态授权的用户 |
+| `/allowlist` | 仅管理员：查看静态（`.env`）与动态白名单及管理员 |
+| `/help` | 常用命令；管理员额外显示管理员命令 |
 
 - 配置项：`ADMIN_USER_IDS`、`ALLOWED_USER_IDS`、`ALLOWED_CHAT_IDS`。通过 `/allow` 授权的群会持久化到 `data/allowed_chats.json`；写在 `ALLOWED_CHAT_IDS` 里的群只能改 `.env` 并重启后移除。
 - `ADMIN_USER_IDS` 为空时回退到 `ALLOWED_USER_IDS`；两者都为空则命令禁用。
@@ -110,6 +114,7 @@ docker compose up -d --build
 | `ALLOWED_CHAT_IDS` | 空 | 群/聊天 id（可为负数） |
 | `ADMIN_USER_IDS` | 空 | 可执行 `/allow` / `/disallow` 的用户 |
 | `ALLOWED_CHATS_FILE` | `data/allowed_chats.json` | 运行时授权的群列表 |
+| `ALLOWED_USERS_FILE` | `data/allowed_users.json` | 通过 `/allowuser` 运行时授权的用户（不会成为管理员） |
 | `EXTRA_SUPPORTED_DOMAINS` | 空 | 额外自动下载的域名 |
 | `DOWNLOAD_DIR` | `./data/downloads` | 每个任务在此创建子目录 |
 | `DOWNLOAD_CONCURRENCY` | `2` | 下载 worker 数 |

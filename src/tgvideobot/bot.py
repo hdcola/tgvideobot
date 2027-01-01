@@ -29,6 +29,8 @@ from aiogram.types import (
     RichBlockTableCell,
     InputRichMessage,
     Message,
+    MessageOriginHiddenUser,
+    MessageOriginUser,
     ReplyParameters,
     InputRichBlockDetails,
     RichTextBold,
@@ -60,6 +62,41 @@ async def _safe_edit(bot: Bot, job: Job, text: str) -> bool:
     except TelegramBadRequest as e:
         log.debug("edit status message failed (job %s): %s", job.id, e)
         return "not modified" in str(e)
+
+
+HIDDEN_HINT = "对方开启了转发隐私，请让对方发 /id 获取 ID"
+USER_USAGE = (
+    "用法：\n/{cmd} <user_id>\n或 Reply 对方的消息后发送 /{cmd}\n或把对方的消息转发给我，再 Reply 该转发消息发送 /{cmd}"
+)
+
+
+def _reply_target(m: Message) -> tuple[Optional[int], Optional[str]]:
+    """Resolve user id from the replied message. Returns (user_id, error_hint)."""
+    r = getattr(m, "reply_to_message", None)
+    if r is None:
+        return None, None
+    fo = getattr(r, "forward_origin", None)
+    if isinstance(fo, MessageOriginUser):
+        return fo.sender_user.id, None
+    if isinstance(fo, MessageOriginHiddenUser):
+        return None, HIDDEN_HINT
+    fu = getattr(r, "from_user", None)
+    if fu is None:
+        return None, "无法识别被回复消息的发送者"
+    if fu.is_bot:
+        return None, "被回复的消息来自 Bot，请回复真人用户的消息"
+    return fu.id, None
+
+
+def resolve_target_user(m: Message, arg: str) -> tuple[Optional[int], Optional[str]]:
+    """Priority: command arg > replied/forwarded message. Returns (user_id, error)."""
+    arg = (arg or "").strip()
+    if arg:
+        tok = arg.split()[0]
+        if tok.isdigit() and int(tok) > 0:
+            return int(tok), None
+        return None, "user_id 必须是正整数"
+    return _reply_target(m)
 
 
 def _thread_kwargs(thread_id: Optional[int]) -> dict:
@@ -122,6 +159,12 @@ def build_router(s: Settings, pipeline_getter) -> Router:
         thread_id = getattr(m, "message_thread_id", None)
         if thread_id is not None:
             lines.append(f"message_thread_id: {thread_id}")
+        if getattr(m, "reply_to_message", None) is not None:
+            uid, hint = _reply_target(m)
+            if uid is not None:
+                lines.append(f"replied_user_id: {uid}")
+            elif hint:
+                lines.append(hint)
         await m.answer("\n".join(lines), **_thread_kwargs(thread_id))
 
     async def _toggle(m: Message, command: CommandObject, add: bool):
@@ -173,6 +216,112 @@ def build_router(s: Settings, pipeline_getter) -> Router:
     @router.message(Command("disallow"))
     async def disallow(m: Message, command: CommandObject):
         await _toggle(m, command, False)
+
+    async def _toggle_user(m: Message, command: CommandObject, add: bool):
+        if m.from_user and m.from_user.is_bot:
+            return
+        private = m.chat.type == "private"
+        admins = s.effective_admin_user_ids
+        thread_id = getattr(m, "message_thread_id", None)
+        name = "allowuser" if add else "disallowuser"
+
+        async def say(text: str):
+            await m.answer(text, **_thread_kwargs(thread_id))
+
+        if not admins:
+            if private:
+                await say("未配置 ADMIN_USER_IDS（或 ALLOWED_USER_IDS），已禁用用户授权命令")
+            return
+        if not m.from_user or m.from_user.id not in admins:
+            if private:
+                await say("⛔ 无权限")
+            return
+        target, err = resolve_target_user(m, command.args or "")
+        if target is None:
+            await say(err or USER_USAGE.format(cmd=name))
+            return
+        if add:
+            if target in s.ALLOWED_USER_IDS:
+                await say(f"✅ {target} 已在 ALLOWED_USER_IDS 中")
+            elif s.user_store.add(target):
+                await say(f"✅ 已授权用户 {target}")
+            else:
+                await say(f"✅ 用户 {target} 已在动态授权列表中")
+        else:
+            if target in s.ALLOWED_USER_IDS:
+                await say("该用户来自环境变量 ALLOWED_USER_IDS，需修改 .env 并重启移除")
+            elif s.user_store.remove(target):
+                await say(f"🗑️ 已取消用户授权 {target}")
+            else:
+                await say(f"{target} 不在动态授权列表中")
+
+    @router.message(Command("allowuser"))
+    async def allowuser(m: Message, command: CommandObject):
+        await _toggle_user(m, command, True)
+
+    @router.message(Command("disallowuser"))
+    async def disallowuser(m: Message, command: CommandObject):
+        await _toggle_user(m, command, False)
+
+    @router.message(Command("allowlist"))
+    async def allowlist(m: Message):
+        if m.from_user and m.from_user.is_bot:
+            return
+        private = m.chat.type == "private"
+        thread_id = getattr(m, "message_thread_id", None)
+        admins = s.effective_admin_user_ids
+        if not m.from_user or m.from_user.id not in admins:
+            if private:
+                await m.answer("⛔ 无权限")
+            return
+
+        def fmt(ids) -> str:
+            return ", ".join(str(i) for i in sorted(ids)) or "（空）"
+
+        text = "\n".join(
+            [
+                "📋 白名单",
+                f"管理员: {fmt(admins)}",
+                "",
+                f"静态用户 (.env): {fmt(s.ALLOWED_USER_IDS)}",
+                f"动态用户 (JSON): {fmt(s.user_store.ids)}",
+                f"静态群 (.env): {fmt(s.ALLOWED_CHAT_IDS)}",
+                f"动态群 (JSON): {fmt(s.chat_store.ids)}",
+                "",
+                "（全部为空 = 公开模式）" if not s.all_allowed_users and not s.all_allowed_chats else "",
+            ]
+        ).rstrip()
+        await m.answer(text, **_thread_kwargs(thread_id))
+
+    @router.message(Command("help"))
+    async def help_cmd(m: Message):
+        if m.from_user and m.from_user.is_bot:
+            return
+        thread_id = getattr(m, "message_thread_id", None)
+        if not allowed(m):
+            if denied_reply(m):
+                await m.answer("⛔ Not authorized.")
+            return
+        lines = [
+            "📖 命令",
+            "/start — 开始使用",
+            "/status — 查看下载/上传队列",
+            "/id — 显示 chat_id / user_id（Reply 消息可查对方 ID）",
+            "/help — 显示本帮助",
+            "",
+            "直接发送抖音 / YouTube / X / 小红书 / Apple Music 等链接即可下载。",
+        ]
+        if m.from_user and m.from_user.id in s.effective_admin_user_ids:
+            lines += [
+                "",
+                "🔧 管理员命令",
+                "/allow [chat_id] — 授权当前群或指定群",
+                "/disallow [chat_id] — 取消群授权",
+                "/allowuser [user_id] — 授权用户（可直接填 ID、Reply 对方消息、或 Reply 转发消息）",
+                "/disallowuser [user_id] — 取消用户授权",
+                "/allowlist — 查看当前白名单与管理员列表",
+            ]
+        await m.answer("\n".join(lines), **_thread_kwargs(thread_id))
 
     @router.message(Command("start"))
     async def start(m: Message):

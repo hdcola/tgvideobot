@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Optional
 
 from pydantic import PrivateAttr, field_validator
-from .chat_store import ChatStore
+from .chat_store import DynamicChatStore, DynamicUserStore
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     ADMIN_USER_IDS: Annotated[list[int], NoDecode] = []
     # JSON file with dynamically authorized chat ids (managed by /allow, /disallow)
     ALLOWED_CHATS_FILE: Path = Path("data/allowed_chats.json")
+    # JSON file with dynamically authorized user ids (managed by /allowuser, /disallowuser)
+    ALLOWED_USERS_FILE: Path = Path("data/allowed_users.json")
     # Extra domains (besides the built-in list) that are auto-downloaded
     EXTRA_SUPPORTED_DOMAINS: Annotated[list[str], NoDecode] = []
     DOWNLOAD_DIR: Path = Path("./data/downloads")
@@ -90,23 +92,40 @@ class Settings(BaseSettings):
     def effective_max_upload_bytes(self) -> int:
         return int(self.effective_max_upload_mb * 1024 * 1024)
 
-    _chat_store: Optional[ChatStore] = PrivateAttr(default=None)
+    _chat_store: Optional[DynamicChatStore] = PrivateAttr(default=None)
+    _user_store: Optional[DynamicUserStore] = PrivateAttr(default=None)
 
     @property
-    def chat_store(self) -> ChatStore:
+    def chat_store(self) -> DynamicChatStore:
         if self._chat_store is None:
-            self._chat_store = ChatStore(self.ALLOWED_CHATS_FILE)
+            self._chat_store = DynamicChatStore(self.ALLOWED_CHATS_FILE)
         return self._chat_store
 
     @property
+    def user_store(self) -> DynamicUserStore:
+        if self._user_store is None:
+            self._user_store = DynamicUserStore(self.ALLOWED_USERS_FILE)
+        return self._user_store
+
+    @property
     def effective_admin_user_ids(self) -> list[int]:
+        # Admins only come from .env; dynamic users never become admins.
         return list(self.ADMIN_USER_IDS) if self.ADMIN_USER_IDS else list(self.ALLOWED_USER_IDS)
 
+    @property
+    def all_allowed_users(self) -> set[int]:
+        return set(self.ALLOWED_USER_IDS) | self.user_store.ids
+
+    @property
+    def all_allowed_chats(self) -> set[int]:
+        return set(self.ALLOWED_CHAT_IDS) | self.chat_store.ids
+
     def is_allowed_chat(self, chat_id: int | None) -> bool:
-        return chat_id is not None and (chat_id in self.ALLOWED_CHAT_IDS or chat_id in self.chat_store)
+        return chat_id is not None and chat_id in self.all_allowed_chats
 
     def is_allowed(self, user_id: int | None, chat_id: int | None = None) -> bool:
-        """All of user/static chat/dynamic chat whitelists empty -> allow all; otherwise user OR chat must match."""
-        if not self.ALLOWED_USER_IDS and not self.ALLOWED_CHAT_IDS and len(self.chat_store) == 0:
+        """Static+dynamic user and chat whitelists all empty -> allow all; otherwise user OR chat must match."""
+        users, chats = self.all_allowed_users, self.all_allowed_chats
+        if not users and not chats:
             return True
-        return (user_id is not None and user_id in self.ALLOWED_USER_IDS) or self.is_allowed_chat(chat_id)
+        return (user_id is not None and user_id in users) or (chat_id is not None and chat_id in chats)

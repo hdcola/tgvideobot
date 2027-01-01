@@ -27,6 +27,7 @@ def msg(user=1, chat=-100, ctype="supergroup", thread=None, is_bot=False):
     m.from_user = MagicMock(id=user, is_bot=is_bot)
     m.chat.id, m.chat.type = chat, ctype
     m.message_thread_id = thread
+    m.reply_to_message = None
     m.answer = AsyncMock()
     return m
 
@@ -120,3 +121,132 @@ async def test_disallow_static_chat(monkeypatch, tmp_path):
     await handler(s, "disallow")(m, cmd())
     assert "ALLOWED_CHAT_IDS" in text(m) and "重启" in text(m)
     assert s.is_allowed_chat(-555)
+
+
+# ---- dynamic users / allowlist / help ----
+from aiogram.types import MessageOriginHiddenUser, MessageOriginUser  # noqa: E402
+
+from tgvideobot.chat_store import DynamicChatStore, DynamicUserStore  # noqa: E402
+
+
+def mku(tmp_path, **env):
+    return {"ALLOWED_USERS_FILE": str(tmp_path / "users.json"), **env}
+
+
+def reply_msg(m, from_id=None, origin=None, is_bot=False):
+    r = MagicMock()
+    r.from_user = MagicMock(id=from_id, is_bot=is_bot) if from_id is not None else None
+    r.forward_origin = origin
+    m.reply_to_message = r
+    return m
+
+
+def origin_user(uid):
+    o = MagicMock(spec=MessageOriginUser)
+    o.sender_user = MagicMock(id=uid)
+    return o
+
+
+def test_user_store_persistence(tmp_path):
+    p = tmp_path / "s" / "u.json"
+    st = DynamicUserStore(p)
+    assert st.add(5) and not st.add(5)
+    assert DynamicUserStore(p).ids == {5}
+    assert st.remove(5) and DynamicUserStore(p).ids == set()
+    assert DynamicChatStore is ChatStore
+
+
+def test_dynamic_user_auth_not_admin(monkeypatch, tmp_path):
+    s = mk(monkeypatch, tmp_path, **mku(tmp_path, ALLOWED_USER_IDS="1"))
+    assert not s.is_allowed(7, -1)
+    s.user_store.add(7)
+    assert s.is_allowed(7, -1)
+    assert 7 not in s.effective_admin_user_ids
+    assert s.all_allowed_users == {1, 7}
+    # dynamic user alone restricts public mode
+    s2 = mk(monkeypatch, tmp_path, **mku(tmp_path))
+    assert s2.is_allowed(99, -1) is False and s2.is_allowed(7, -1)
+
+
+async def test_allowuser_flows(monkeypatch, tmp_path):
+    s = mk(monkeypatch, tmp_path, **mku(tmp_path, ADMIN_USER_IDS="1", ALLOWED_USER_IDS="50"))
+    h, d = handler(s, "allowuser"), handler(s, "disallowuser")
+    m = msg(user=1, ctype="private")
+    await h(m, cmd("123"))
+    assert s.user_store.ids == {123}
+    m = msg(user=1)
+    await h(reply_msg(m, from_id=124), cmd())
+    assert 124 in s.user_store
+    m = msg(user=1)
+    await h(reply_msg(m, from_id=1, origin=origin_user(125)), cmd())
+    assert 125 in s.user_store
+    m = msg(user=1)
+    await h(reply_msg(m, from_id=1, origin=MagicMock(spec=MessageOriginHiddenUser)), cmd())
+    assert "转发隐私" in text(m)
+    m = msg(user=1)
+    await h(reply_msg(m, from_id=9, is_bot=True), cmd())
+    assert "Bot" in text(m)
+    m = msg(user=1)
+    await h(m, cmd())
+    assert "用法" in text(m)
+    m = msg(user=1)
+    await h(m, cmd("50"))
+    assert "ALLOWED_USER_IDS" in text(m) and s.user_store.ids == {123, 124, 125}
+    m = msg(user=1)
+    await d(m, cmd("50"))
+    assert "重启" in text(m)
+    await d(reply_msg(msg(user=1), from_id=1, origin=origin_user(125)), cmd())
+    await d(msg(user=1), cmd("124"))
+    assert s.user_store.ids == {123}
+    assert ChatStore(s.ALLOWED_CHATS_FILE).ids == set()
+    assert DynamicUserStore(s.ALLOWED_USERS_FILE).ids == {123}
+
+
+async def test_allowuser_permissions(monkeypatch, tmp_path):
+    s = mk(monkeypatch, tmp_path, **mku(tmp_path, ADMIN_USER_IDS="1"))
+    m = msg(user=2)
+    await handler(s, "allowuser")(m, cmd("5"))
+    m.answer.assert_not_called()
+    m = msg(user=2, ctype="private")
+    await handler(s, "allowuser")(m, cmd("5"))
+    assert "无权限" in text(m) and len(s.user_store) == 0
+
+
+async def test_id_shows_replied(monkeypatch, tmp_path):
+    s = mk(monkeypatch, tmp_path, **mku(tmp_path))
+    m = reply_msg(msg(), from_id=42)
+    await handler(s, "show_id")(m)
+    assert "replied_user_id: 42" in text(m)
+    m = reply_msg(msg(), from_id=1, origin=origin_user(77))
+    await handler(s, "show_id")(m)
+    assert "replied_user_id: 77" in text(m)
+    m = reply_msg(msg(), from_id=1, origin=MagicMock(spec=MessageOriginHiddenUser))
+    await handler(s, "show_id")(m)
+    assert "转发隐私" in text(m)
+
+
+async def test_allowlist(monkeypatch, tmp_path):
+    s = mk(monkeypatch, tmp_path, **mku(tmp_path, ADMIN_USER_IDS="1", ALLOWED_USER_IDS="50", ALLOWED_CHAT_IDS="-9"))
+    s.user_store.add(7)
+    s.chat_store.add(-7)
+    m = msg(user=1)
+    await handler(s, "allowlist")(m)
+    t = text(m)
+    assert "1" in t and "50" in t and "7" in t and "-9" in t and "-7" in t
+    m = msg(user=2)
+    await handler(s, "allowlist")(m)
+    m.answer.assert_not_called()
+    m = msg(user=2, ctype="private")
+    await handler(s, "allowlist")(m)
+    assert "无权限" in text(m)
+
+
+async def test_help_tiers(monkeypatch, tmp_path):
+    s = mk(monkeypatch, tmp_path, **mku(tmp_path, ADMIN_USER_IDS="1"))
+    m = msg(user=2, thread=3)
+    await handler(s, "help_cmd")(m)
+    assert "/status" in text(m) and "/allowuser" not in text(m)
+    assert m.answer.call_args.kwargs["message_thread_id"] == 3
+    m = msg(user=1)
+    await handler(s, "help_cmd")(m)
+    assert "管理员命令" in text(m) and "/allowlist" in text(m) and "/disallowuser" in text(m)
