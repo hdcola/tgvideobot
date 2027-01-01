@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import shutil
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -32,6 +34,70 @@ TRUNCATION_NOTICE = "…（全文请点下方原帖查看）"
 DIVIDER_TEXT = "———"
 _MATH_RE = re.compile(r"\\\[(.+?)\\\]|\$\$(.+?)\$\$", re.DOTALL)
 _TABLE_SEP_CELL = re.compile(r"^:?-{1,}:?$")
+MAX_COMPAT_LEVEL = 41  # H.264 level 4.1; higher breaks many mobile / Telegram hardware decoders
+_DIM_RE = re.compile(r"/(\d+)x(\d+)/")
+
+
+async def _probe_video_compat(path: Path) -> Optional[dict]:
+    """ffprobe the first video stream. Returns {"compatible": bool, "codec", "pix_fmt", "level",
+    "profile"} or None when ffprobe is unavailable / fails (caller then leaves the file alone)."""
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            exe, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,profile,level,pix_fmt",
+            "-of", "json", str(path),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await proc.communicate()
+        st = (json.loads(out or b"{}").get("streams") or [None])[0]
+    except (OSError, ValueError):
+        return None
+    if not st:
+        return None
+    codec, pix, level = st.get("codec_name"), st.get("pix_fmt"), st.get("level")
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        level = None
+    ok = codec == "h264" and pix == "yuv420p" and level is not None and level <= MAX_COMPAT_LEVEL
+    return {"compatible": ok, "codec": codec, "pix_fmt": pix, "level": level, "profile": st.get("profile")}
+
+
+def _ffmpeg_compat_cmd(exe: str, src: Path, dst: Path) -> list[str]:
+    return [exe, "-y", "-i", str(src), "-c:v", "libx264", "-profile:v", "high", "-level", "4.1",
+            "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "23", "-c:a", "aac",
+            "-movflags", "+faststart", str(dst)]
+
+
+async def _transcode_compat(src: Path, dst: Path) -> bool:
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *_ffmpeg_compat_cmd(exe, src, dst),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        rc = await proc.wait()
+    except OSError:
+        return False
+    return rc == 0 and dst.exists() and dst.stat().st_size > 0
+
+
+def _alt_mp4_urls(video: dict, exclude: set[str]) -> list[str]:
+    """MP4 candidates from fxtwitter `formats` (container/bitrate) or `variants` (content_type/bitrate),
+    highest bitrate first, minus already-tried URLs."""
+    cands: dict[str, int] = {}
+    for f in video.get("formats") or []:
+        if isinstance(f, dict) and f.get("container") == "mp4" and f.get("url"):
+            cands[f["url"]] = int(f.get("bitrate") or 0)
+    for f in video.get("variants") or []:
+        if isinstance(f, dict) and f.get("content_type") == "video/mp4" and f.get("url"):
+            cands.setdefault(f["url"], int(f.get("bitrate") or 0))
+    return [u for u, _ in sorted(cands.items(), key=lambda kv: -kv[1]) if u not in exclude]
 
 
 def _split_row(line: str) -> list[str]:
@@ -206,12 +272,17 @@ class FxTwitterDownloader:
             v = videos[0]
             dest = out_dir / f"{tid}.mp4"
             await self._stream(client, v["url"], dest, max_file_bytes, result.title)
+            width, height = v.get("width"), v.get("height")
+            width, height = await self._ensure_compat(
+                client, v, dest, max_file_bytes, result.title, width, height)
+            thumb = await self._fetch_thumbnail(client, v.get("thumbnail_url"), out_dir, tid)
             result.items.append(
                 MediaItem(
                     path=dest,
-                    width=v.get("width"),
-                    height=v.get("height"),
+                    width=width,
+                    height=height,
                     duration=v.get("duration"),
+                    thumbnail=thumb,
                     kind="video",
                 )
             )
@@ -227,6 +298,53 @@ class FxTwitterDownloader:
         elif not text:
             raise DownloadError("tweet has no media and no text")
         return result
+
+    async def _fetch_thumbnail(self, client, url, out_dir: Path, tid: str) -> Optional[Path]:
+        if not url:
+            return None
+        ext = Path(urlparse(url).path).suffix or ".jpg"
+        dest = out_dir / f"{tid}_thumb{ext}"
+        try:
+            await self._stream(client, url, dest, None, None)
+        except (DownloadError, FileTooLargeError) as e:
+            log.warning("x video thumbnail failed %s: %s", url, e)
+            return None
+        return dest
+
+    async def _ensure_compat(self, client, video: dict, dest: Path, max_file_bytes, title, width, height):
+        """Make sure the downloaded mp4 is H.264 <= L4.1 yuv420p. Prefer another (lower-bitrate) mp4
+        variant; fall back to an ffmpeg transcode. Never raises on failure: keeps what we have."""
+        info = await _probe_video_compat(dest)
+        if info is None or info["compatible"]:
+            return width, height
+        log.info("x video %s not playback-compatible (%s); looking for alternatives", dest.name, info)
+        tried = {video.get("url")}
+        for alt in _alt_mp4_urls(video, tried):
+            tmp = dest.with_name(dest.stem + ".alt.mp4")
+            try:
+                await self._stream(client, alt, tmp, max_file_bytes, title)
+            except (DownloadError, FileTooLargeError) as e:
+                log.warning("x alternative variant failed %s: %s", alt, e)
+                tmp.unlink(missing_ok=True)
+                continue
+            alt_info = await _probe_video_compat(tmp)
+            if alt_info is not None and alt_info["compatible"]:
+                tmp.replace(dest)
+                m = _DIM_RE.search(alt)
+                return (int(m.group(1)), int(m.group(2))) if m else (width, height)
+            tmp.unlink(missing_ok=True)
+        tmp = dest.with_name(dest.stem + ".tc.mp4")
+        if await _transcode_compat(dest, tmp):
+            size = tmp.stat().st_size
+            if max_file_bytes and size > max_file_bytes:
+                log.warning("x video transcode too large (%d > %d); keeping original", size, max_file_bytes)
+                tmp.unlink(missing_ok=True)
+            else:
+                tmp.replace(dest)
+        else:
+            log.warning("x video ffmpeg transcode failed; keeping original %s", dest.name)
+            tmp.unlink(missing_ok=True)
+        return width, height
 
     @staticmethod
     def _entity_map(raw) -> dict[str, dict]:

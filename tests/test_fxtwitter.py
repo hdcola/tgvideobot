@@ -520,3 +520,139 @@ async def test_plain_video_skips_rich(tmp_path):
     await make_uploader(bot)(job(), r)
     bot.send_video.assert_awaited_once()
     bot.send_rich_message.assert_not_called()
+
+
+# ---- video compatibility / thumbnail ----
+from tgvideobot.downloaders import fxtwitter as fxmod
+
+U1080 = "https://video.twimg.com/v/vid/avc1/1920x1080/a.mp4?tag=29"
+U720 = "https://video.twimg.com/v/vid/avc1/1280x720/b.mp4?tag=29"
+U360 = "https://video.twimg.com/v/vid/avc1/640x360/c.mp4?tag=29"
+THUMB = "https://pbs.twimg.com/amplify_video_thumb/1/img/t.jpg"
+
+
+def vid_payload(formats, thumb=THUMB):
+    v = {"url": U1080, "width": 1920, "height": 1080, "duration": 3.0, "formats": formats}
+    if thumb:
+        v["thumbnail_url"] = thumb
+    return tweet({"videos": [v]})
+
+
+def fmts(*urls_rates):
+    return [{"url": u, "bitrate": b, "container": "mp4", "codec": "h264"} for u, b in urls_rates]
+
+
+def fake_probe(levels):
+    """levels: {url-substring-in-file-content: level}; the mock server returns the URL as body."""
+    async def probe(path):
+        body = path.read_bytes().decode()
+        lvl = next(l for k, l in levels.items() if k in body)
+        return {"compatible": lvl <= 41, "codec": "h264", "pix_fmt": "yuv420p", "level": lvl, "profile": "High"}
+    return probe
+
+
+def url_body_handler(payload, calls):
+    def h(req: httpx.Request):
+        calls.append(str(req.url))
+        if req.url.host == "api.fxtwitter.com":
+            return httpx.Response(200, json=payload)
+        return httpx.Response(200, content=str(req.url).encode())
+    return h
+
+
+async def test_thumbnail_downloaded(tmp_path, monkeypatch):
+    monkeypatch.setattr(fxmod, "_probe_video_compat", AsyncMock(return_value=None))
+    r = await run(handler_for(vid_payload([]), body=b"jpgdata"), tmp_path)
+    assert r.items[0].thumbnail and r.items[0].thumbnail.read_bytes() == b"jpgdata"
+
+
+async def test_thumbnail_failure_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(fxmod, "_probe_video_compat", AsyncMock(return_value=None))
+
+    def h(req):
+        if req.url.host == "api.fxtwitter.com":
+            return httpx.Response(200, json=vid_payload([]))
+        if "thumb" in req.url.path:
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"vid")
+    r = await run(h, tmp_path)
+    assert r.items[0].thumbnail is None and r.items[0].path.read_bytes() == b"vid"
+
+
+async def test_incompatible_level_uses_720_variant(tmp_path, monkeypatch):
+    monkeypatch.setattr(fxmod, "_probe_video_compat", fake_probe({"1920x1080": 50, "1280x720": 40}))
+    tc = AsyncMock()
+    monkeypatch.setattr(fxmod, "_transcode_compat", tc)
+    calls = []
+    r = await run(url_body_handler(vid_payload(fmts((U360, 832000), (U720, 2176000), (U1080, 10368000))), calls), tmp_path)
+    it = r.items[0]
+    assert b"1280x720" in it.path.read_bytes() and (it.width, it.height) == (1280, 720)
+    assert not any("640x360" in c for c in calls)
+    tc.assert_not_called()
+    assert not list(tmp_path.glob("*.alt.mp4"))
+
+
+async def test_no_compatible_variant_triggers_transcode(tmp_path, monkeypatch):
+    monkeypatch.setattr(fxmod, "_probe_video_compat", fake_probe({"1920x1080": 50}))
+
+    async def tc(src, dst):
+        dst.write_bytes(b"transcoded")
+        return True
+    monkeypatch.setattr(fxmod, "_transcode_compat", tc)
+    r = await run(url_body_handler(vid_payload(fmts((U1080, 10368000))), []), tmp_path)
+    assert r.items[0].path.read_bytes() == b"transcoded"
+    assert not list(tmp_path.glob("*.tc.mp4"))
+
+
+async def test_transcode_failure_keeps_original(tmp_path, monkeypatch):
+    monkeypatch.setattr(fxmod, "_probe_video_compat", fake_probe({"1920x1080": 50}))
+    monkeypatch.setattr(fxmod, "_transcode_compat", AsyncMock(return_value=False))
+    r = await run(url_body_handler(vid_payload([]), []), tmp_path)
+    assert b"1920x1080" in r.items[0].path.read_bytes()
+
+
+async def test_transcode_too_large_keeps_original(tmp_path, monkeypatch):
+    monkeypatch.setattr(fxmod, "_probe_video_compat", fake_probe({"1920x1080": 50}))
+
+    async def tc(src, dst):
+        dst.write_bytes(b"x" * 10000)
+        return True
+    monkeypatch.setattr(fxmod, "_transcode_compat", tc)
+    r = await run(url_body_handler(vid_payload([]), []), tmp_path, max_file_bytes=5000)
+    assert b"1920x1080" in r.items[0].path.read_bytes()
+    assert not list(tmp_path.glob("*.tc.mp4"))
+
+
+def test_ffmpeg_cmd_args(tmp_path):
+    cmd = fxmod._ffmpeg_compat_cmd("ffmpeg", tmp_path / "in.mp4", tmp_path / "out.mp4")
+    s = " ".join(cmd)
+    for frag in ["-c:v libx264", "-profile:v high", "-level 4.1", "-pix_fmt yuv420p",
+                 "-preset fast", "-crf 23", "-c:a aac", "-movflags +faststart"]:
+        assert frag in s
+    assert cmd[-1].endswith("out.mp4") and cmd[:3] == ["ffmpeg", "-y", "-i"]
+
+
+async def test_compatible_no_transcode_no_redownload(tmp_path, monkeypatch):
+    probe = AsyncMock(return_value={"compatible": True, "codec": "h264", "pix_fmt": "yuv420p", "level": 40, "profile": "High"})
+    monkeypatch.setattr(fxmod, "_probe_video_compat", probe)
+    tc = AsyncMock()
+    monkeypatch.setattr(fxmod, "_transcode_compat", tc)
+    calls = []
+    r = await run(url_body_handler(vid_payload(fmts((U720, 2176000), (U1080, 10368000))), calls), tmp_path)
+    assert b"1920x1080" in r.items[0].path.read_bytes() and r.items[0].width == 1920
+    tc.assert_not_called()
+    assert probe.await_count == 1
+    assert sum("video.twimg.com" in c and c.endswith(".mp4?tag=29") for c in calls) == 1
+
+
+async def test_probe_skipped_without_ffprobe(tmp_path, monkeypatch):
+    monkeypatch.setattr(fxmod.shutil, "which", lambda _n: None)
+    assert await fxmod._probe_video_compat(tmp_path / "x.mp4") is None
+
+
+def test_alt_urls_from_variants_sorted_and_excluded():
+    v = {"variants": [{"url": "a", "bitrate": 1, "content_type": "video/mp4"},
+                      {"url": "m", "bitrate": 0, "content_type": "application/x-mpegURL"},
+                      {"url": "b", "bitrate": 5, "content_type": "video/mp4"},
+                      {"url": "c", "bitrate": 9, "content_type": "video/mp4"}]}
+    assert fxmod._alt_mp4_urls(v, {"c"}) == ["b", "a"]
